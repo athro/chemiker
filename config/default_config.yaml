@@ -1,0 +1,178 @@
+# Chemiker Configuration
+# =====================
+
+data:
+  cache_dir: "./data/cache"
+  processed_dir: "./data/processed"
+  raw_dir: "./data/raw"
+  batch_size: 1000
+  num_workers: 4
+  prefetch_factor: 2
+  max_molecules_in_memory: 100000
+  chunk_size: 10000
+
+standardization:
+  remove_salts: true
+  neutralize_charges: true
+  canonicalize_tautomer: true
+  remove_stereochemistry: false
+  keep_largest_fragment: true
+  min_fragment_size: 5
+  sanitize: true
+  kekulize: false
+
+filters:
+  molecular_weight:
+    min: 100
+    max: 900
+  logp:
+    min: -3
+    max: 7
+  hbd:
+    max: 5
+  hba:
+    max: 10
+  tpsa:
+    max: 140
+  rotatable_bonds:
+    max: 10
+  num_rings:
+    min: 0
+    max: 6
+  check_valence: true
+  check_aromaticity: true
+  allow_radical: false
+
+representations:
+  smiles:
+    canonical: true
+    isomeric: true
+    kekulize: false
+  selfies:
+    encoding_type: "standard"
+  fingerprints:
+    morgan:
+      radius: 2
+      n_bits: 2048
+      use_features: false
+      use_chirality: false
+    maccs:
+      n_bits: 166
+    rdkit:
+      max_path: 7
+      n_bits: 2048
+    topological_torsion:
+      n_bits: 2048
+    atom_pair:
+      n_bits: 2048
+  descriptors:
+    mordred:
+      enabled: true
+      ignore_3d: true
+    rdkit_descriptors:
+      enabled: true
+    physicochemical: true
+    topological: true
+    electronic: true
+
+augmentation:
+  enabled: true
+  smiles_augmentation:
+    enabled: true
+    num_variants: 5
+    restricted: false
+  scaffold_augmentation:
+    enabled: false
+    max_modifications: 3
+
+logging:
+  level: "INFO"
+  format: "<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan> - <level>{message}</level>"
+  log_file: "./logs/chemiker.log"
+  rotation: "100 MB"
+  retention: "30 days"
+  colorize: true
+
+databases:
+  pubchem:
+    api_url: "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
+    max_retries: 3
+    timeout: 30
+    rate_limit: 5
+  chembl:
+    base_url: "https://www.ebi.ac.uk/chembl/api/data"
+    max_retries: 3
+    timeout: 30
+  zinc:
+    download_url: "https://zinc.docking.org"
+    subset: "in-trials"
+  custom:
+    enabled: false
+    paths: []
+
+# Model configuration
+model:
+  model_type: "transformer"
+  hidden_dim: 256
+  num_layers: 4
+  num_heads: 8
+  dropout: 0.1
+  max_seq_length: 128
+  latent_dim: 128
+  num_diffusion_steps: 1000
+
+# Generation / sampling configuration
+generation:
+  temperature: 1.0
+  top_k: 0
+  top_p: 0.9
+  max_length: 128
+  num_samples: 100
+
+# Embedding configuration (molecule -> vector, for retrieval)
+embedding:
+  method: "morgan"
+  n_bits: 2048
+  radius: 2
+  use_features: false
+  use_chirality: false
+
+# Retrieval-Augmented Generation configuration
+rag:
+  enabled: false
+  top_k: 5
+  metric: "tanimoto"     # tanimoto | cosine | euclidean
+  backend: "numpy"       # numpy | faiss
+  alpha: 0.5             # tunable retrieval influence on generation (Task 3)
+  index_path: null
+
+# Jaqpot QSAR oracle (OPTIONAL — Stage-2 RL reward objectives).
+# Disabled by default. Credentials live outside the repo in credentials_dir
+# (a directory holding the client key/secret files). Used only if enabled AND
+# the credentials exist AND jaqpotpy is installed.
+jaqpot:
+  enabled: false
+  credentials_dir: "~/.jaqpot.org"
+  client_key_file: "client_key.txt"
+  client_secret_file: "client_secret.txt"
+  base_url: null
+
+# Training configuration
+training:
+  seed: 42
+  split_ratios:
+    train: 0.8
+    val: 0.1
+    test: 0.1
+  stratify_by: "scaffold"
+  learning_rate: 0.0003
+  weight_decay: 0.01
+  epochs: 50
+  batch_size: 64
+  gradient_clip: 1.0
+  use_amp: true
+  gradient_accumulation_steps: 1
+  warmup_steps: 1000
+  checkpoint_dir: "./checkpoints"
+  log_every_n_steps: 100
+  eval_every_n_steps: 500

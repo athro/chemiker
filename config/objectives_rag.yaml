@@ -1,0 +1,44 @@
+# Stage-3 RAG homing (Option 1: RAG-as-reward).
+#
+# Run this FROM THE STAGE-2 CHECKPOINT so the REINVENT prior anchors to the
+# already-constrained model:
+#   python scripts/finetune_rl.py --base checkpoints/rl_nontoxic.pt \
+#     --objectives config/objectives_rag.yaml --reference <your_reference.smi> \
+#     --device mps --output checkpoints/rl_rag_<dataset>.pt
+#
+# Constraints are PRESERVED two ways: (a) prior=Stage-2 model (set via --base),
+# (b) the Stage-2 objectives are INHERITED below at reduced weight while the RAG
+# term pulls toward the reference set. Re-home onto a new dataset by just changing
+# --reference (no need to redo Stage 2).
+
+constraints:
+  - {property: molecular_weight, min: 150, max: 600}
+  - {property: num_rings, max: 6}
+
+elements_allowed: [C, H, N, O, S, F, Cl, Br]
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  # --- RAG homing: be similar to the reference set (the new Stage-3 signal) ---
+  - {name: rag, source: rag, goal: maximize, low: 0.0, high: 1.0,
+     rag_k: 10, rag_agg: mean, weight: 1.5}
+
+  # --- inherited Stage-2 objectives at reduced weight (keep constraints alive) ---
+  - {name: skin, source: jaqpot, model_id: "2082",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.6, ad: soft, ad_floor: 0.3}
+  - {name: carcinogenicity, source: jaqpot, model_id: "2081",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.6, ad: soft, ad_floor: 0.3}
+  - {name: qed, source: rdkit, goal: maximize, low: 0.0, high: 1.0, weight: 0.2}
+  - {name: sa,  source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.2}
+
+optimization:
+  algorithm: reinvent
+  sigma: 60
+  steps: 120
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10

@@ -1,0 +1,58 @@
+# ---- data (never commit; large + licensed: PubChem/ZINC/Jaqpot) ----
+data/
+**/data/
+*.smi
+*.smi.gz
+*.sdf
+*.sdf.gz
+*.txt.gz
+# index / processed sidecars
+*.idx.npy
+*.idx.json
+*.props.npy
+*.done
+
+# ---- model checkpoints & generated samples (large) ----
+checkpoints/
+*.pt
+*.onnx
+*.ckpt
+generated_samples*.txt
+streaming_samples*.txt
+
+# ---- logs ----
+logs/
+**/logs/
+*.log
+
+# ---- credentials / secrets (belt-and-braces; real keys live in ~/.jaqpot.org) ----
+*.key
+*secret*
+.env
+.jaqpot.org/
+
+# ---- python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ipynb_checkpoints/
+.python-version
+
+# ---- editor / OS / agent ----
+.DS_Store
+.vscode/
+.idea/
+.claude/
+
+# legacy prototype (kept on disk, not in repo)
+legacy/
+
+# handover / Claude-specific docs (keep local, not on GitHub)
+docs/HANDOVER.md
+*HANDOVER*.md
+CLAUDE.md
+**/CLAUDE.md

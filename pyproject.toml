@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chemiker"
+version = "0.1.0"
+description = "Generative AI library for molecular design"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Chemiker Contributors"},
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "numpy>=1.24.0",
+    "pandas>=2.1.0",
+    "torch>=2.1.0",
+    "rdkit>=2023.3.1",
+    "pydantic>=2.4.0",
+    "pyyaml>=6.0",
+    "loguru>=0.7.0",
+    "tqdm>=4.66.0",
+    "scikit-learn>=1.3.0",
+]
+
+[project.optional-dependencies]
+selfies = ["selfies>=2.1.1"]
+databases = [
+    "pubchempy>=1.0.4",
+    "chembl-webresource-client>=0.10.8",
+    "drugbank-downloader>=0.2.0",
+    "chembl-downloader>=0.4.0",
+]
+viz = [
+    "matplotlib>=3.8.0",
+    "seaborn>=0.12.0",
+]
+rag = [
+    "faiss-cpu>=1.7.4",
+]
+graphs = [
+    "torch-geometric>=2.5.0",
+]
+jaqpot = [
+    "jaqpotpy",
+]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
+]
+all = [
+    "chemiker[selfies,databases,viz,rag,dev]",
+]
+
+[tool.setuptools.packages.find]
+include = ["chemiker*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

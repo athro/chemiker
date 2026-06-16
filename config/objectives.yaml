@@ -1,0 +1,42 @@
+# Stage-2 RL objectives & constraints (loaded via chemiker.config.load_rl_config).
+#
+# constraints = HARD: molecules outside these get `invalid_reward`.
+# objectives  = SOFT: each mapped to a [0,1] desirability, combined by weight.
+# Edit freely — this is the "easily definable setup file" that drives Stage-2.
+
+constraints:
+  - {property: molecular_weight, min: 150, max: 550}
+  - {property: num_rings, max: 6}
+
+elements_allowed: [C, H, N, O, S, F, Cl, Br]
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  # Maximize drug-likeness (QED is already in [0,1]).
+  - {name: qed,  source: rdkit, goal: maximize, low: 0.0, high: 1.0, weight: 1.0}
+  # Aim for logP around 2.5 (Gaussian desirability, width tol).
+  - {name: logp, source: rdkit, goal: target, target: 2.5, tol: 1.5, weight: 0.7}
+  # Prefer easier-to-synthesize molecules (SA score 1=easy .. 10=hard).
+  - {name: sa,   source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.5}
+
+  # Remote QSAR objective via Jaqpot (needs jaqpot credentials + jaqpotpy).
+  # Example: minimize P(skin reaction) from shared model 2082. output_key uses a
+  # dotted path into the response; input feature key is auto-resolved per model.
+  # - {name: skin, source: jaqpot, model_id: "2082",
+  #    output_key: "jaqpotMetadata.probabilities.1",
+  #    goal: minimize, low: 0.0, high: 1.0, weight: 1.0}
+  #
+  # NOTE: integer model IDs work via predict_sync. QSAR-Toolbox GUID models
+  # (e.g. VEGA f8152429-...) use a separate endpoint that currently fails
+  # server-side ("prediction has failed"); not usable until fixed upstream.
+
+optimization:
+  algorithm: reinvent     # REINVENT-style augmented-likelihood policy gradient
+  sigma: 60               # reward scaling
+  steps: 300
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+  save_every: 50

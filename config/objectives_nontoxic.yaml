@@ -1,0 +1,39 @@
+# Stage-2 RL: steer the generic base toward NON-TOXIC, sensible molecules.
+# Tox objectives use downloadable ONNX models (offline) with DoA gating, so the
+# generator can't "cheat" by leaving the model's applicability domain.
+
+constraints:
+  - {property: molecular_weight, min: 150, max: 600}
+  - {property: num_rings, max: 6}
+
+elements_allowed: [C, H, N, O, S, F, Cl, Br]
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  # --- non-toxicity (minimize hazard probability) ---
+  # ad: soft  -> scale reward by applicability-domain confidence (not a hard 0/1 gate);
+  # ad_floor  -> out-of-domain molecules keep this fraction of credit.
+  # NOTE: models 2082/2081 use binary-MACCS bounding-box DoA which is degenerate
+  # (always in-domain), so soft AD is currently a no-op here; it becomes active for
+  # models with informative DoA (e.g. leverage-based regression models).
+  - {name: skin, source: jaqpot, model_id: "2082",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 1.0, ad: soft, ad_floor: 0.3}
+  - {name: carcinogenicity, source: jaqpot, model_id: "2081",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 1.0, ad: soft, ad_floor: 0.3}
+
+  # --- keep molecules reasonable & synthesizable (lighter weight) ---
+  - {name: qed, source: rdkit, goal: maximize, low: 0.0, high: 1.0, weight: 0.3}
+  - {name: sa,  source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.3}
+
+optimization:
+  algorithm: reinvent
+  sigma: 60
+  steps: 150
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+  save_every: 50

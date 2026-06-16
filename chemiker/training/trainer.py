@@ -1,0 +1,264 @@
+"""
+Model-agnostic training loop for molecular generators.
+
+Supports pretraining, fine-tuning, mixed precision, gradient clipping,
+and a callback system.
+"""
+
+from typing import Dict, List, Optional
+import time
+
+import torch
+from torch.utils.data import DataLoader
+from torch.cuda.amp import GradScaler
+from loguru import logger
+
+from chemiker.config import TrainingConfig
+from chemiker.models.base import BaseGenerator
+from chemiker.training.callbacks import BaseCallback, LoggingCallback
+
+
+class Trainer:
+    """
+    Generic trainer that works with any BaseGenerator subclass.
+
+    The model only needs to implement forward(batch) -> {'loss': ...}.
+    """
+
+    def __init__(
+        self,
+        config: TrainingConfig,
+        callbacks: Optional[List[BaseCallback]] = None,
+    ):
+        self.config = config
+        self.callbacks = callbacks or [LoggingCallback(config.log_every_n_steps)]
+        self.should_stop = False
+
+        # Will be set during train()
+        self.model: Optional[BaseGenerator] = None
+        self.optimizer: Optional[torch.optim.Optimizer] = None
+        self.scheduler: Optional[torch.optim.lr_scheduler._LRScheduler] = None
+        self.scaler: Optional[GradScaler] = None
+        self.global_step = 0
+
+    def _setup_optimizer(self, model: BaseGenerator, lr: Optional[float] = None):
+        lr = lr or self.config.learning_rate
+        self.optimizer = torch.optim.AdamW(
+            model.parameters(),
+            lr=lr,
+            weight_decay=self.config.weight_decay,
+        )
+
+        if self.config.warmup_steps > 0:
+            def lr_lambda(step):
+                if step < self.config.warmup_steps:
+                    return step / max(1, self.config.warmup_steps)
+                return 1.0
+            self.scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, lr_lambda)
+        else:
+            self.scheduler = None
+
+        if self.config.use_amp and torch.cuda.is_available():
+            self.scaler = GradScaler()
+        else:
+            self.scaler = None
+
+    def _call_callbacks(self, hook: str, **kwargs):
+        for cb in self.callbacks:
+            getattr(cb, hook)(self, **kwargs)
+
+    def _train_epoch(
+        self,
+        model: BaseGenerator,
+        train_loader: DataLoader,
+        device: torch.device,
+    ) -> float:
+        model.train()
+        total_loss = 0.0
+        num_batches = 0
+
+        for batch_idx, batch in enumerate(train_loader):
+            # Move batch to device
+            batch = {
+                k: v.to(device) if isinstance(v, torch.Tensor) else v
+                for k, v in batch.items()
+            }
+
+            use_amp = self.scaler is not None
+            with torch.autocast(device_type=device.type, enabled=use_amp):
+                outputs = model(batch)
+                loss = outputs['loss']
+                loss = loss / self.config.gradient_accumulation_steps
+
+            if self.scaler is not None:
+                self.scaler.scale(loss).backward()
+            else:
+                loss.backward()
+
+            if (batch_idx + 1) % self.config.gradient_accumulation_steps == 0:
+                if self.scaler is not None:
+                    self.scaler.unscale_(self.optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), self.config.gradient_clip)
+                    self.scaler.step(self.optimizer)
+                    self.scaler.update()
+                else:
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), self.config.gradient_clip)
+                    self.optimizer.step()
+
+                self.optimizer.zero_grad()
+
+                if self.scheduler is not None:
+                    self.scheduler.step()
+
+                self.global_step += 1
+
+            actual_loss = loss.item() * self.config.gradient_accumulation_steps
+            total_loss += actual_loss
+            num_batches += 1
+
+            self._call_callbacks(
+                'on_step', step=self.global_step,
+                metrics={'train_loss': actual_loss},
+            )
+
+        return total_loss / max(num_batches, 1)
+
+    @torch.no_grad()
+    def _evaluate(
+        self,
+        model: BaseGenerator,
+        val_loader: DataLoader,
+        device: torch.device,
+    ) -> float:
+        model.eval()
+        total_loss = 0.0
+        num_batches = 0
+
+        for batch in val_loader:
+            batch = {
+                k: v.to(device) if isinstance(v, torch.Tensor) else v
+                for k, v in batch.items()
+            }
+            outputs = model(batch)
+            total_loss += outputs['loss'].item()
+            num_batches += 1
+
+        return total_loss / max(num_batches, 1)
+
+    def train(
+        self,
+        model: BaseGenerator,
+        train_loader: DataLoader,
+        val_loader: Optional[DataLoader] = None,
+        epochs: Optional[int] = None,
+        device: Optional[torch.device] = None,
+        reset_optimizer: bool = True,
+    ) -> Dict[str, List[float]]:
+        """
+        Full training loop.
+
+        Args:
+            model: A BaseGenerator instance
+            train_loader: Training data loader
+            val_loader: Validation data loader (optional)
+            epochs: Override config epochs
+            device: Override device
+            reset_optimizer: If False, keep the existing optimizer/scheduler/
+                global_step across calls (used for streaming/resampled training
+                so Adam state and LR warmup carry over between data chunks).
+
+        Returns:
+            Dictionary of metric history
+        """
+        epochs = epochs or self.config.epochs
+        if device is None:
+            device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
+        self.model = model
+        model = model.to(device)
+        if reset_optimizer or self.optimizer is None:
+            self._setup_optimizer(model)
+        self.should_stop = False
+
+        history = {'train_loss': [], 'val_loss': []}
+
+        self._call_callbacks('on_train_start')
+        logger.info(
+            f'Starting training: {epochs} epochs, '
+            f'device={device}, params={model.num_trainable_parameters:,}'
+        )
+
+        for epoch in range(1, epochs + 1):
+            self._call_callbacks('on_epoch_start', epoch=epoch)
+            t0 = time.time()
+
+            train_loss = self._train_epoch(model, train_loader, device)
+            history['train_loss'].append(train_loss)
+
+            metrics = {'train_loss': train_loss}
+
+            if val_loader is not None:
+                val_loss = self._evaluate(model, val_loader, device)
+                history['val_loss'].append(val_loss)
+                metrics['val_loss'] = val_loss
+
+            elapsed = time.time() - t0
+            metrics['epoch_time'] = elapsed
+
+            self._call_callbacks('on_epoch_end', epoch=epoch, metrics=metrics)
+
+            if self.should_stop:
+                logger.info(f'Training stopped early at epoch {epoch}')
+                break
+
+        self._call_callbacks('on_train_end')
+        logger.info('Training complete')
+        return history
+
+    def fine_tune(
+        self,
+        model: BaseGenerator,
+        train_loader: DataLoader,
+        val_loader: Optional[DataLoader] = None,
+        epochs: int = 10,
+        lr: float = 1e-5,
+        freeze_layers: Optional[int] = None,
+        device: Optional[torch.device] = None,
+    ) -> Dict[str, List[float]]:
+        """
+        Fine-tune a pretrained model on a smaller dataset.
+
+        Args:
+            model: Pretrained BaseGenerator
+            train_loader: Fine-tuning data loader
+            val_loader: Validation data loader
+            epochs: Number of fine-tuning epochs
+            lr: Learning rate (typically lower than pretraining)
+            freeze_layers: Number of initial transformer blocks to freeze
+            device: Device
+
+        Returns:
+            Dictionary of metric history
+        """
+        if freeze_layers is not None and hasattr(model, 'blocks'):
+            for i, block in enumerate(model.blocks):
+                if i < freeze_layers:
+                    for param in block.parameters():
+                        param.requires_grad = False
+            logger.info(f'Froze first {freeze_layers} layers')
+
+        # Temporarily override learning rate
+        original_lr = self.config.learning_rate
+        self.config.learning_rate = lr
+
+        history = self.train(model, train_loader, val_loader, epochs=epochs, device=device)
+
+        self.config.learning_rate = original_lr
+
+        # Unfreeze
+        if freeze_layers is not None and hasattr(model, 'blocks'):
+            for block in model.blocks:
+                for param in block.parameters():
+                    param.requires_grad = True
+
+        return history
