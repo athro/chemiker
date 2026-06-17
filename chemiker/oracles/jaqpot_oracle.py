@@ -20,6 +20,9 @@ model IDs work here.
 """
 
 import logging
+import pickle
+import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from loguru import logger
@@ -150,18 +153,24 @@ def _feat_attr(f, name):
 class JaqpotOracle:
     """Scores molecules with Jaqpot models (offline ONNX by default)."""
 
-    def __init__(self, cfg: JaqpotConfig, mode: str = 'offline', client: Optional[Any] = None):
+    def __init__(self, cfg: JaqpotConfig, mode: str = 'offline', client: Optional[Any] = None,
+                 cache_dir: Optional[str] = 'data/cache/jaqpot'):
         if mode not in ('offline', 'online'):
             raise ValueError("mode must be 'offline' or 'online'")
         self.cfg = cfg
         self.mode = mode
+        self.max_request = 100                      # Jaqpot caps inputs at 100 rows/call
+        # Persistent on-disk cache of downloaded models -> after the first download a
+        # model is reused forever with NO API calls (no more rate limits).
+        self.cache_dir = Path(cache_dir) if cache_dir else None
         self._summaries: Dict[int, Any] = {}
-        self._models: Dict[int, Any] = {}          # offline OfflineModelData cache
+        self._models: Dict[int, Any] = {}          # in-memory OfflineModelData cache
         self._cache: Dict[tuple, Optional[float]] = {}
 
         if client is not None:
             self._meta = client                    # injected (tests): one object for all calls
             self._pred = client
+            self.cache_dir = None                  # no disk cache with an injected client
         else:
             creds = require_credentials(cfg)
             from jaqpot_python_sdk import JaqpotApiClient
@@ -179,35 +188,108 @@ class JaqpotOracle:
                 self._pred = self._meta
             logger.info(f'JaqpotOracle: authenticated (mode={mode})')
 
+        if self.cache_dir:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+
     # ---- model metadata ----
     def _summary(self, model_id) -> Any:
         mid = int(model_id)
         if mid not in self._summaries:
-            self._summaries[mid] = self._meta.get_model_summary(mid)
+            try:
+                self._summaries[mid] = self._meta.get_model_summary(mid)
+            except Exception as e:
+                logger.warning(f'Jaqpot model {mid} summary failed: {e}')
+                self._summaries[mid] = None       # negative-cache; don't re-hit API
         return self._summaries[mid]
 
     def _features(self, summary, kind):
         return summary.get(kind) if isinstance(summary, dict) else getattr(summary, kind, None)
 
+    def _md_features(self, md, kind):
+        """Features from a cached OfflineModelData's metadata (offline mode)."""
+        mm = getattr(md, 'model_metadata', None)
+        d = mm if isinstance(mm, dict) else (mm.to_dict() if hasattr(mm, 'to_dict') else None)
+        if isinstance(d, dict):
+            return d.get(kind) or []
+        return getattr(mm, kind, None) or []
+
+    def _model_features(self, model_id, kind):
+        """Feature list for a model, derived offline (no API) with summary fallback."""
+        if self.mode == 'offline':
+            feats = self._md_features(self._offline_model(model_id), kind)
+            if feats:
+                return feats
+        return self._features(self._summary(model_id), kind) or []
+
     def input_key(self, model_id, override: Optional[str] = None) -> str:
         if override:
             return override
-        feats = self._features(self._summary(model_id), 'independentFeatures') or []
+        feats = self._model_features(model_id, 'independentFeatures')
         for f in feats:                            # prefer the SMILES-typed feature
-            if str(_feat_attr(f, 'feature_type')).upper().endswith('SMILES'):
+            ftype = _feat_attr(f, 'feature_type') or _feat_attr(f, 'featureType')
+            if str(ftype).upper().endswith('SMILES'):
                 return _feat_attr(f, 'key')
-        return _feat_attr(feats[0], 'key')
+        return _feat_attr(feats[0], 'key') if feats else 'SMILES'
 
     def default_output_key(self, model_id) -> Optional[str]:
-        dep = self._features(self._summary(model_id), 'dependentFeatures') or []
+        dep = self._model_features(model_id, 'dependentFeatures')
         return _feat_attr(dep[0], 'key') if dep else None
+
+    def _download_with_backoff(self, mid, retries=4, delay=5):
+        """Download a model, backing off on HTTP 429 (rate limit)."""
+        for attempt in range(retries):
+            try:
+                logger.info(f'Downloading Jaqpot model {mid} (one-time) ...')
+                return self._pred.download_model(mid)
+            except Exception as e:
+                if '429' in str(e) and attempt < retries - 1:
+                    logger.warning(f'Jaqpot 429 on model {mid}; backing off {delay}s')
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                logger.warning(f'Jaqpot model {mid} download failed: {e}')
+                return None
+        return None
 
     def _offline_model(self, model_id):
         mid = int(model_id)
-        if mid not in self._models:
-            logger.info(f'Downloading Jaqpot model {mid} for offline use (cached) ...')
-            self._models[mid] = self._pred.download_model(mid)
-        return self._models[mid]
+        if mid in self._models:
+            if self._models[mid] is None:
+                raise RuntimeError(f'Jaqpot model {mid} unavailable')
+            return self._models[mid]
+
+        # 1) persistent disk cache -> no API call at all
+        pkl = (self.cache_dir / f'{mid}.pkl') if self.cache_dir else None
+        if pkl and pkl.exists():
+            try:
+                with open(pkl, 'rb') as f:
+                    self._models[mid] = pickle.load(f)
+                logger.info(f'Loaded Jaqpot model {mid} from disk cache ({pkl})')
+                return self._models[mid]
+            except Exception as e:
+                logger.warning(f'Jaqpot disk cache load failed for {mid}: {e}')
+
+        # 2) download once (with backoff), then persist
+        md = self._download_with_backoff(mid)
+        self._models[mid] = md                     # caches None on failure (no cascade)
+        if md is None:
+            raise RuntimeError(f'Jaqpot model {mid} unavailable')
+        if pkl:
+            try:
+                with open(pkl, 'wb') as f:
+                    pickle.dump(md, f)
+                logger.info(f'Cached Jaqpot model {mid} to disk ({pkl})')
+            except Exception as e:
+                logger.warning(f'Jaqpot disk cache write failed for {mid}: {e}')
+        return md
+
+    def ensure_cached(self, model_id) -> bool:
+        """Download+cache a model to disk if not already present. Returns success."""
+        try:
+            self._offline_model(model_id)
+            return True
+        except Exception:
+            return False
 
     # ---- prediction ----
     def _raw_predict(self, model_id, rows: List[dict]):
@@ -224,10 +306,20 @@ class JaqpotOracle:
         """
         Like predict_batch but returns (value, ad) tuples, where ad is
         {'in_domain': bool|None, 'confidence': float|None} for the molecule.
+
+        Requests are chunked to self.max_request (Jaqpot rejects >100 rows/call),
+        so any caller batch size works.
         """
-        empty = {'in_domain': None, 'confidence': None}
         if not smiles_list:
             return []
+        out = []
+        for i in range(0, len(smiles_list), self.max_request):
+            out.extend(self._predict_chunk_doa(
+                model_id, smiles_list[i:i + self.max_request], output_key, input_key))
+        return out
+
+    def _predict_chunk_doa(self, model_id, smiles_list, output_key, input_key):
+        empty = {'in_domain': None, 'confidence': None}
         ikey = self.input_key(model_id, input_key)
         rows = [{ikey: s} for s in smiles_list]
         try:

@@ -23,7 +23,7 @@ class FingerprintEmbedder(BaseEmbedder):
     Args:
         fingerprint_type: one of 'morgan', 'maccs', 'rdkit', 'atom_pair',
                           'topological_torsion'
-        n_bits: vector length (ignored for MACCS, which is fixed at 166)
+        n_bits: vector length (ignored for MACCS, which is fixed at 167 by RDKit)
         radius: Morgan radius
     """
 
@@ -41,8 +41,8 @@ class FingerprintEmbedder(BaseEmbedder):
         self.use_chirality = use_chirality
         self._generator = FingerprintGenerator()
 
-        # MACCS has a fixed length.
-        self._dim = 166 if fingerprint_type == 'maccs' else n_bits
+        # MACCS has a fixed length: RDKit emits a 167-bit vector (bit 0 unused).
+        self._dim = 167 if fingerprint_type == 'maccs' else n_bits
         logger.info(
             f'FingerprintEmbedder: type={fingerprint_type}, dim={self._dim}'
         )

@@ -1,0 +1,52 @@
+# Stage-3: BEE-SAFE AGROCHEMISTRY (ecotoxicity example) — home onto ApisTox's
+# non-bee-toxic agrochemicals, demonstrating BOTH the RAG similarity objective AND the
+# new automatic-scaffold objective. General, non-drug chemistry (pesticides etc.).
+#
+#   # 1) download ApisTox + build references (see scripts/build_apistox_reference.py):
+#   curl -sL -A chemiker/1.0 \
+#     "https://raw.githubusercontent.com/j-adamczyk/ApisTox_dataset/master/outputs/dataset_final.csv" \
+#     -o data/RAG/apistox/apistox.csv
+#   python scripts/build_apistox_reference.py
+#   # 2) home onto bee-safe chemistry:
+#   python scripts/finetune_rl.py --base checkpoints/base_pubchem_long.pt \
+#     --objectives config/objectives_apistox.yaml \
+#     --reference data/RAG/apistox/bee_safe.smi \
+#     --device mps --output checkpoints/rl_bee_safe.pt
+#
+# To match scaffolds shared by BOTH classes, point --reference at a pooled file:
+#   cat data/RAG/apistox/bee_safe.smi data/RAG/apistox/bee_toxic.smi > data/RAG/apistox/bee_all.smi
+
+constraints:
+  - {property: molecular_weight, min: 50, max: 600}
+  - {property: num_rings, max: 8}
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  # NEW: reward matching the common Bemis-Murcko scaffolds auto-extracted from the
+  # reference. scaffold_mode: exact | generic (ring skeleton) | similarity (soft Tanimoto).
+  - {name: bee_scaffold, source: scaffold, scaffold_mode: similarity,
+     scaffold_top_k: 30, scaffold_min_count: 2,
+     goal: maximize, low: 0.0, high: 1.0, weight: 1.5}
+  # RAG similarity to the same bee-safe reference (Stage-3 homing)
+  - {name: bee_safe, source: rag, goal: maximize, low: 0.0, high: 1.0,
+     rag_k: 10, rag_agg: mean, weight: 1.0}
+  # light shaping so molecules stay sensible / synthesizable
+  - {name: sa, source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.2}
+
+optimization:
+  algorithm: reinvent
+  sigma: 60
+  steps: 100
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+
+rag_fingerprint:
+  method: morgan
+  radius: 2
+  n_bits: 2048
+  use_features: false
+  use_chirality: false
+  metric: tanimoto

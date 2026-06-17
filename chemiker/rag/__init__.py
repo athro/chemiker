@@ -12,9 +12,12 @@ format them as context for conditioned generation.
 
 from chemiker.rag.store import MoleculeStore, RetrievalResult
 from chemiker.rag.retriever import Retriever
+from chemiker.rag.scaffolds import ScaffoldSet, murcko_scaffold
 
 __all__ = [
     'MoleculeStore',
     'RetrievalResult',
     'Retriever',
+    'ScaffoldSet',
+    'murcko_scaffold',
 ]

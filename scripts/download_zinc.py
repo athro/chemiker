@@ -232,16 +232,28 @@ def main():
     n_written = 0
     n_files = 0
     mode = 'a' if out.exists() else 'w'
+    url_iter = iter(urls)
+    ex = ThreadPoolExecutor(max_workers=args.workers)
+    inflight = {}
+    # Sliding window: only ~workers downloads in flight; stop submitting once the
+    # --limit is hit (so we never over-download a huge tail of files).
+    for _ in range(args.workers):
+        try:
+            u = next(url_iter)
+        except StopIteration:
+            break
+        inflight[ex.submit(download_and_clean, u, auth, args.insecure)] = u
+
+    stop = False
     with open(out, mode) as fout, open(done_path, 'a') as fdone:
-        with ThreadPoolExecutor(max_workers=args.workers) as ex:
-            futures = {ex.submit(download_and_clean, u, auth, args.insecure): u for u in urls}
-            for fut in as_completed(futures):
-                u = futures[fut]
+        while inflight and not stop:
+            for fut in as_completed(list(inflight)):
+                u = inflight.pop(fut)
                 try:
                     pairs = fut.result()
                 except Exception as e:           # noqa: BLE001
                     print(f'  skip {u}: {e}')
-                    continue
+                    pairs = []
                 kept = 0
                 for smi, zid in pairs:
                     if not args.no_dedup:
@@ -256,10 +268,18 @@ def main():
                 fout.flush()
                 fdone.write(u + '\n'); fdone.flush()
                 n_files += 1
-                print(f'  [{n_files}/{len(urls)}] {u.split("/")[-1]}: +{kept} (total {n_written})')
+                print(f'  [{n_files}] {u.split("/")[-1]}: +{kept} (total {n_written:,})')
                 if args.limit and n_written >= args.limit:
                     print('Reached --limit; stopping.')
+                    stop = True
                     break
+                try:                              # keep the window full
+                    nu = next(url_iter)
+                    inflight[ex.submit(download_and_clean, nu, auth, args.insecure)] = nu
+                except StopIteration:
+                    pass
+                break                             # re-evaluate as_completed over updated set
+    ex.shutdown(wait=False, cancel_futures=True)
 
     print(f'\nDone. {n_written} clean molecules -> {out}')
     print(f'Use with: SmilesFileLoader("{out}", smiles_col=0, id_col=1, sample="random")')

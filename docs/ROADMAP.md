@@ -9,18 +9,21 @@ sampling-time property guidance.
 The root `chemiker/` package is a clean rewrite of the legacy prototype into an
 installable library. This file tracks progress against the original 5-task plan.
 
+For the full hands-on run (download → index → all three stages → harvest, with real
+numbers), see **[docs/WALKTHROUGH.md](WALKTHROUGH.md)**.
+
 ## Status against the original plan
 
 | Task | Description | Status |
 |------|-------------|--------|
-| **1. Foundational layer** | config, molecule utils, representations (SMILES/SELFIES/fingerprints), data loaders, preprocessing, datasets, splitting | ✅ **Done** (rebuilt & extended; adds bulk downloaders for DrugBank/ChEMBL/ZINC/MOSES) |
-| **2. Embedding & RAG system** | molecule embeddings, vector store, retrieval, RAG document prep | 🔨 **In progress** (this iteration) |
-| **3. Generation model** | transformer + training pipeline (done); **RAG-conditioned generation + tunable `alpha`** (pending) | ◑ Partial — transformer/trainer done; RAG conditioning pending |
-| **4. Guidance & constraints** | property predictors, sampling-time guidance, multi-objective, uncertainty | 🔲 Not started |
-| **5. Evaluation & deployment** | validity/uniqueness/novelty/diversity metrics (done); property-prediction accuracy, interface | ◑ Partial — core metrics done |
+| **1. Foundational layer** | config, molecule utils, representations (SMILES/SELFIES/fingerprints), data loaders, preprocessing, datasets, splitting | ✅ **Done** (rebuilt & extended; bulk downloaders for DrugBank/ChEMBL/ZINC/MOSES; byte-offset index for uniform sampling at 100M+ scale) |
+| **2. Embedding & RAG system** | molecule embeddings, vector store, retrieval, RAG document prep | ✅ **Done** — `FingerprintEmbedder` (Morgan/ECFP·FCFP / MACCS / RDKit / atom-pair / torsion, **user-selectable**) + `MoleculeStore` (Tanimoto/cosine/euclidean); used as the Stage-3 RAG reward objective |
+| **3. Generation model** | transformer + training pipeline (done); **RAG-conditioned generation + tunable `alpha`** | ✅ transformer/trainer/streaming done; RAG steering delivered via the Stage-3 reward objective. Logit-mixing `alpha` at sampling time still pending |
+| **4. Guidance & constraints** | property predictors, multi-objective, uncertainty | ✅ **Done** via **Stage-2 RL** — `RDKitOracle` + optional `JaqpotOracle` (offline ONNX, disk-cached), hard constraint gate × weighted desirabilities, soft applicability-domain |
+| **5. Evaluation & deployment** | validity/uniqueness/novelty/diversity metrics (done); property-prediction accuracy, interface | ◑ core metrics + before/after RL evaluation done; standalone QSAR-accuracy report & UI pending |
 
 Beyond the original plan, VAE and diffusion models exist as **scaffolds** (architecture
-defined, not training-ready).
+defined, not training-ready). 68 tests pass.
 
 ## Task 2 — Embedding & RAG system (current iteration)
 
@@ -30,8 +33,9 @@ heavy deps); the abstraction leaves room for learned/GNN embeddings later.
 
 New modules:
 - `chemiker/embeddings/` — `BaseEmbedder` + `EmbedderRegistry`; `FingerprintEmbedder`
-  (Morgan/MACCS → vector). `# GNN-INTEGRATION POINT` marker for the future `GNNEmbedder`
-  (see `docs/FUTURE_GRAPH_GNN.md`).
+  (Morgan ECFP/FCFP, MACCS, RDKit, atom-pair, topological-torsion → bit-vector;
+  **user-selectable** via `EmbeddingConfig` / `--fp-*` flags). `# GNN-INTEGRATION POINT`
+  marker for the future `GNNEmbedder` (see `docs/FUTURE_GRAPH_GNN.md`).
 - `chemiker/rag/` — `MoleculeStore` (numpy-backed vector index, optional FAISS backend,
   save/load) and `Retriever` (`retrieve()` + `format_context()` for RAG prompting).
 - `config.py`: `EmbeddingConfig`, `RAGConfig` (incl. `alpha` for Task 3); wired into
@@ -87,6 +91,10 @@ Progress is logged per round/epoch via loguru. `--val-seed` decouples the valida
 sample from the training-chunk seed so val_loss stays comparable when resuming.
 
 Reference runs (Apple MPS):
+- **Streaming MEDIUM (384/6, 10.8M): 14 rounds x 3 epochs x 250k = 10.5M draws** (indexed
+  uniform sampling, ctx 122): val_loss **0.734→0.632**, validity 98.7%, uniqueness 100%,
+  novelty 100%, diversity 0.875, mean MW 405. Checkpoint `checkpoints/base_pubchem_long.pt`.
+  **Current base** (feeds the v2 Stage-2/3 runs in the walkthrough).
 - **Streaming MEDIUM (384/6, 10.7M): 16 rounds x 5 epochs x 150k = 2.4M draws** (~9 h,
   two 8-round blocks): val_loss 0.719→0.637; **validity 99.7%, uniqueness 100%,
   novelty 100%, diversity 0.87**, mean MW 362. Checkpoint
@@ -110,9 +118,10 @@ PERF: bulk loading was bottlenecked by tautomer canonicalization in the standard
 
 ## Known gaps / cleanup
 
-- No top-level `README.md` (referenced by `pyproject.toml`) — add one.
-- `rdkit` now declared in `pyproject.toml` dependencies (was missing). ✅
-- `tests/` was empty — Task 2 added the first tests (12). More coverage welcome
-  (training loop, collate_fn, loaders).
+- Top-level `README.md` ✅ added; `rdkit` declared in `pyproject.toml` ✅.
+- `tests/` now has **68** passing tests. More coverage welcome (training loop, loaders).
 - SMILES tokenizer uses a fixed vocabulary (52 tokens), not corpus-fit; fine for
-  drug-like molecules but rare elements map to `<UNK>`.
+  organic chemistry but rare elements (organometallics/inorganics) map to `<UNK>` — a
+  corpus-fit vocabulary is the main Stage-1 v2 improvement.
+- RAG steering is via the Stage-3 reward objective; sampling-time logit-mixing
+  (`RAGConfig.alpha`) at `transformer.generate()` is still pending.

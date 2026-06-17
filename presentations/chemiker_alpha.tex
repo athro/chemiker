@@ -1,0 +1,339 @@
+\documentclass[aspectratio=169,11pt]{beamer}
+
+% ── Fonts (Carlito = Calibri metric-compatible; proper bold under pdflatex) ───
+\usepackage[sfdefault]{carlito}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning}
+
+% ── Palette (editorial minimalist) ───────────────────────────────────────────
+\definecolor{ink}{HTML}{1A1C20}      % near-black titles
+\definecolor{body}{HTML}{30343B}     % body text
+\definecolor{muted}{HTML}{9097A1}    % eyebrow / labels / page no.
+\definecolor{accent}{HTML}{14B2A6}   % teal (primary)
+\definecolor{accent2}{HTML}{3B5BD0}  % blue (secondary)
+\definecolor{panel}{HTML}{F1F4F8}    % light-grey callout panel
+
+% ── Base look ─────────────────────────────────────────────────────────────────
+\setbeamertemplate{navigation symbols}{}
+\setbeamercolor{background canvas}{bg=white}
+\setbeamercolor{normal text}{fg=body}
+\setbeamercolor{structure}{fg=accent}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamercolor{itemize item}{fg=accent}
+\setbeamercolor{itemize subitem}{fg=accent}
+\setbeamerfont{frametitle}{series=\bfseries}
+\setbeamertemplate{itemize item}{\textcolor{accent}{\small$\blacksquare$}}
+\setbeamertemplate{itemize subitem}{\textcolor{accent}{\textendash}}
+
+% rounded light-grey callout blocks
+\setbeamertemplate{blocks}[rounded][shadow=false]
+\setbeamercolor{block title}{bg=panel, fg=accent}
+\setbeamercolor{block body}{bg=panel, fg=body}
+
+% ── Helper macros ─────────────────────────────────────────────────────────────
+\newcommand{\eyebrow}[1]{{\color{muted}\footnotesize\rule[0.28ex]{1.3em}{0.9pt}\hspace{0.5em}\textls[160]{\MakeUppercase{#1}}}}
+\newcommand{\lab}[1]{{\color{muted}\fontsize{7}{8}\selectfont\textls[120]{\MakeUppercase{#1}}}}
+\newcommand{\kw}[1]{{\color{accent}#1}}     % teal highlight (colour only, not bold)
+\newcommand{\kb}[1]{{\color{accent2}#1}}    % blue highlight (colour only, not bold)
+\newcommand{\up}{\textcolor{accent}{$\uparrow$}}
+\newcommand{\dn}{\textcolor{accent}{$\downarrow$}}
+
+% ── Frame title: eyebrow (section) + big bold title ──────────────────────────
+\setbeamertemplate{frametitle}{%
+  \vspace{0.65em}%
+  {\eyebrow{\insertsectionhead}}\par\vspace{0.30em}%
+  {\color{ink}\bfseries\LARGE\insertframetitle\par}%
+  \vspace{-0.2em}%
+}
+
+% ── Big muted page number top-right; small one bottom-left ────────────────────
+\setbeamertemplate{headline}{%
+  \hfill{\color{muted!65}\LARGE\insertframenumber}\hspace{0.7cm}\vspace{-1.1em}%
+}
+\setbeamertemplate{footline}{%
+  \hspace{0.7cm}{\color{muted}\scriptsize\insertframenumber}\vspace{4pt}%
+}
+
+\begin{document}
+
+% ── Title slide ───────────────────────────────────────────────────────────────
+\begin{frame}[plain]
+  \vspace{1.7cm}
+  {\eyebrow{Generative AI for molecular design}}\par\vspace{0.7em}
+  {\color{ink}\fontsize{42}{46}\selectfont\bfseries Chemiker}\par\vspace{0.45em}
+  {\color{accent}\Large Learn $\rightarrow$ constrain $\rightarrow$ home}\par\vspace{0.6em}
+  {\color{muted}\normalsize v0.1.0-alpha \quad\textbullet\quad \today}
+\end{frame}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{The vision}
+
+\begin{frame}{Designing molecules with generative AI}
+A generative model should \kw{learn the language of chemistry}, then be steered toward
+what we actually want.
+\vfill
+\begin{itemize}
+  \item Learn a general model of valid, diverse molecules.
+  \item \kw{Constrain} it toward properties (e.g.\ non-toxicity) with reinforcement learning.
+  \item \kw{Home} it onto a target chemical space from a small reference set.
+\end{itemize}
+\vfill
+\begin{block}{Key principle}
+Constraints are \emph{not} baked into pre-training --- the base model stays general,
+so we can re-target chemistry \kb{without} retraining it.
+\end{block}
+\end{frame}
+
+\begin{frame}{A three-stage pipeline}
+\vspace{0.4em}
+\centering
+\begin{tikzpicture}[node distance=0.5cm and 0.9cm,
+  box/.style={draw=muted, line width=0.7pt, rounded corners=3pt, align=center,
+              fill=panel, text width=3.3cm, minimum height=2.0cm, font=\small, text=body},
+  ar/.style={-{Stealth[length=3mm]}, accent, line width=1.1pt}]
+\node[box] (s1) {{\color{accent}\bfseries Stage 1}\\[3pt] Generic chemical\\ language model\\[2pt] \lab{broad, unfiltered}};
+\node[box, right=of s1] (s2) {{\color{accent}\bfseries Stage 2}\\[3pt] Constraints \&\\ objectives via RL\\[2pt] \lab{multi-objective}};
+\node[box, right=of s2] (s3) {{\color{accent}\bfseries Stage 3}\\[3pt] RAG homing onto\\ a small dataset\\[2pt] \lab{re-targetable}};
+\draw[ar] (s1) -- (s2);
+\draw[ar] (s2) -- (s3);
+\end{tikzpicture}
+\vfill
+\footnotesize \color{muted} GPT-style SMILES transformer $\rightarrow$ REINVENT-style RL $\rightarrow$ retrieval-augmented homing.
+\end{frame}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{The three stages}
+
+\begin{frame}{Stage 1 --- generic chemical language model}
+\begin{columns}[T]
+\begin{column}{0.56\textwidth}
+\begin{itemize}\small
+  \item Autoregressive SMILES transformer (10.7M params).
+  \item Trained \kw{unfiltered} --- no drug-like bias (includes lipids, dyes, \ldots).
+  \item \kw{Streaming resampled} training + a byte-offset index
+        ($\sim$13$\times$ faster, exactly uniform) $\rightarrow$ scales to huge files.
+\end{itemize}
+\end{column}
+\begin{column}{0.42\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig_stage1_loss.png}\\[1pt]
+{\lab{14 streaming rounds on PubChem (121M)}}\\[3pt]
+{\scriptsize\color{body} val loss \kw{0.734\,$\rightarrow$\,0.632} \enspace\textbullet\enspace
+ validity \kw{98.7\%} \enspace\textbullet\enspace uniq/novel \kw{100\%}}
+\end{column}
+\end{columns}
+\end{frame}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Model architecture}
+
+\begin{frame}{Inside the model --- a GPT-style SMILES decoder}
+\vspace{-0.1em}
+\begin{columns}[T]
+% ── LEFT: overall stack ──────────────────────────────────────────────────────
+\begin{column}{0.45\textwidth}
+\centering
+\vphantom{\lab{one decoder block}}\\[2pt]
+\resizebox{!}{0.60\textheight}{%
+\begin{tikzpicture}[font=\scriptsize, node distance=0.30cm,
+  blk/.style={draw=muted, line width=0.6pt, rounded corners=2pt, fill=panel,
+              text width=3.5cm, align=center, minimum height=0.58cm, text=body},
+  emb/.style={blk, fill=accent!12},
+  head/.style={blk, fill=accent2!12},
+  ar/.style={-{Stealth[length=2mm]}, muted, line width=0.8pt}]
+\node[blk] (smi)   {SMILES string \lab{O=C(O)c1ccccc1}};
+\node[blk, below=of smi]   (tok)   {tokenizer \lab{52-token vocab}};
+\node[emb, below=of tok]   (emb)   {token emb $\oplus$ positional emb\\[1pt] \lab{52$\times$384 \quad\textbar\quad 122$\times$384}};
+\node[blk, below=of emb, fill=accent!20, line width=1.0pt] (block) {\textbf{6\,$\times$ decoder block}\\[1pt] \lab{pre-norm, causal}};
+\node[blk, below=of block] (lnf)   {final LayerNorm};
+\node[head, below=of lnf]  (head)  {LM head \lab{weight-tied} $\to$ softmax};
+\node[head, below=of head] (out)   {next-token distribution \lab{over 52 tokens}};
+\draw[ar](smi)--(tok); \draw[ar](tok)--(emb); \draw[ar](emb)--(block);
+\draw[ar](block)--(lnf); \draw[ar](lnf)--(head); \draw[ar](head)--(out);
+\draw[ar, accent2, dashed] (out.west) -- ++(-0.32,0) |- (tok.west)
+      node[pos=0.25, left, text=accent2, align=center, xshift=-1pt]{auto-\\regressive};
+\end{tikzpicture}}
+\end{column}
+% ── RIGHT: one decoder block, exploded ───────────────────────────────────────
+\begin{column}{0.55\textwidth}
+\centering {\lab{one decoder block}}\\[2pt]
+\resizebox{!}{0.60\textheight}{%
+\begin{tikzpicture}[font=\scriptsize, node distance=0.26cm,
+  op/.style={draw=muted, line width=0.6pt, rounded corners=2pt, fill=panel,
+             text width=4.3cm, align=center, minimum height=0.52cm, text=body},
+  att/.style={op, fill=accent!14},
+  ml/.style={op, fill=accent2!12},
+  add/.style={draw=accent, line width=0.9pt, circle, fill=white, inner sep=1pt, font=\footnotesize},
+  ar/.style={-{Stealth[length=2mm]}, muted, line width=0.8pt}]
+\node[op] (x)    {hidden state \lab{(B,\,T,\,384)}};
+\node[att, below=of x]    (ln1)  {LayerNorm};
+\node[att, below=of ln1]  (attn) {causal multi-head self-attention\\[1pt] \lab{8 heads $\times$ d$_k$=48 $\,\cdot\,$ QKV $\,\cdot\,$ masked}};
+\node[add, below=of attn] (a1)  {$+$};
+\node[ml, below=of a1]   (ln2)  {LayerNorm};
+\node[ml, below=of ln2]  (mlp)  {MLP \lab{384 $\to$ 1536 $\to$ 384, GELU}};
+\node[add, below=of mlp] (a2)   {$+$};
+\node[op, below=of a2]   (y)    {to next block};
+\draw[ar](x)--(ln1); \draw[ar](ln1)--(attn); \draw[ar](attn)--(a1);
+\draw[ar](a1)--(ln2); \draw[ar](ln2)--(mlp); \draw[ar](mlp)--(a2); \draw[ar](a2)--(y);
+% residual skips routed outside the box edges (no overlap): attn on the right, MLP on the left
+\draw[ar, accent] (x.east)  -- ++(0.45,0)  |- (a1.east);
+\draw[ar, accent] (a1.west) -- ++(-2.75,0) |- (a2.west);
+\end{tikzpicture}}
+\end{column}
+\end{columns}
+\vspace{0.1em}
+\begin{center}\scriptsize\color{muted}
+d$_{\text{model}}$ \kw{384} \,\textbullet\, \kw{6} layers \,\textbullet\, \kw{8} heads \,\textbullet\,
+FFN \kw{1536} \,\textbullet\, context \kw{122} \,\textbullet\, vocab \kw{52} \,\textbullet\,
+\kw{$\sim$10.8M} params \,\textbullet\, next-token cross-entropy
+\end{center}
+\end{frame}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{The three stages}
+
+\begin{frame}{Stage 2 --- constraints \& objectives via RL}
+\begin{columns}[T]
+\begin{column}{0.40\textwidth}
+\vspace{0.3em}\small
+REINVENT-style policy gradient: reward $=$ hard \kw{constraints} $\times$ weighted
+\kw{objective desirabilities} (RDKit / Jaqpot QSAR / RAG).
+\vspace{0.6em}
+
+{\lab{example: non-toxicity}}\\[2pt]
+{\footnotesize minimise predicted \kw{skin reaction} \,+\, \kw{carcinogenicity}
+ (Jaqpot, DoA-gated); keep QED / SA reasonable.}
+\vspace{0.6em}
+
+{\footnotesize\color{muted} 150 RL steps from the Stage-1 base --- both toxicity
+ endpoints fall while reward, validity and the constraint pass-rate all rise.}
+\end{column}
+\begin{column}{0.60\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig_stage2.png}\\[2pt]
+{\lab{before (grey) vs after (teal); $\blacktriangledown$ lower is better}}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Key design decisions}
+\vspace{0.3em}
+\footnotesize
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}p{2.9cm}p{8.7cm}@{}}
+\toprule
+\lab{decision} & \lab{choice / rationale} \\
+\midrule
+Toolkit & \kw{RDKit} (canonical SMILES, QSAR featuriser, QED/SA); OpenBabel only as optional pre-filter \\
+Pre-training data & \kw{unfiltered} (generic), charges kept, salts stripped \\
+Large-file training & streaming resampled rounds + byte-offset index (uniform, fast) \\
+RL & REINVENT-style; \kw{prior anchoring} prevents collapse / forgetting \\
+QSAR oracles & \kw{Jaqpot, optional} (offline ONNX, disk-cached); RDKit oracle is default \\
+Applicability domain & \kw{soft} AD weighting (not a hard 0/1 gate) \\
+Config & Pydantic + editable YAML \\
+\bottomrule
+\end{tabular}
+\end{frame}
+
+\begin{frame}{Stage 3 --- RAG homing (re-target without retraining)}
+\begin{itemize}
+  \item Add a \kw{RAG objective}: top-$k$ Tanimoto similarity to a small \emph{reference} set.
+  \item Run \kw{from the Stage-2 checkpoint}: the RL prior anchors to the constrained model,
+        and Stage-2 objectives are \kw{inherited} (reduced weight).
+  \item[$\rightarrow$] Constraints \kb{preserved}; re-home onto a new dataset by swapping the
+        reference --- no Stage-2 redo.
+  \item Baseline for comparison: generation-time filtering (no training).
+\end{itemize}
+\end{frame}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Real-world example: bee-safe agrochemicals}
+
+\begin{frame}{Bee-safe agrochemicals --- a real dataset}
+\begin{columns}[T]
+\begin{column}{0.5\textwidth}
+\vspace{0.5em}\small
+\begin{itemize}
+  \item \kw{ApisTox}: 1{,}035 agrochemicals (pesticides, herbicides, fungicides, insecticides).
+  \item Binary \kw{honey-bee} (\emph{Apis mellifera}) toxicity label: 739 non-toxic vs 296 toxic.
+  \item General, \kw{non-drug} chemistry --- an \kw{ecotoxicity} endpoint.
+  \item \kw{Bee-safe} set $\rightarrow$ RAG + scaffold reference.
+\end{itemize}
+\end{column}
+\begin{column}{0.5\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/ref_beesafe.png}\\[2pt]
+{\lab{reference bee-safe agrochemicals}}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Bee-safe agrochemicals --- Stage 3 (RAG + scaffold homing)}
+\begin{columns}[T]
+\begin{column}{0.54\textwidth}
+{\small Homing onto bee-safe chemistry by \emph{similarity} \kb{and} \emph{shared scaffolds}:}\\[2pt]
+\centering
+\includegraphics[width=0.92\linewidth]{figures/fig_stage3.png}\\[1pt]
+{\lab{before (grey) vs after (teal); higher is better}}\\[3pt]
+{\flushleft\scriptsize Auto-scaffold match \kw{0.32\,$\rightarrow$\,0.75} gave the strongest
+signal --- scaffolds give the RL a stronger gradient than whole-molecule similarity.}
+\end{column}
+\begin{column}{0.46\textwidth}
+\centering
+\includegraphics[width=\linewidth]{figures/gen_beesafe.png}\\[2pt]
+{\lab{generated bee-safe candidates}}
+\end{column}
+\end{columns}
+\end{frame}
+
+\begin{frame}{Two ways to home: similarity and scaffolds}
+\begin{itemize}
+  \item \kw{RAG objective}: top-$k$ Tanimoto to the reference (fingerprint \kw{user-selectable}:
+        ECFP/FCFP, MACCS, RDKit, atom-pair, torsion).
+  \item \kw{Scaffold objective}: auto-extract the common \kw{Bemis--Murcko scaffolds} of the
+        reference; reward generated molecules that match them (exact / generic / similarity).
+  \item \kw{generate\_topk}: mass-sample, score by the \kw{full multi-objective reward}, keep top $K$.
+\end{itemize}
+\vfill
+{\color{muted}\footnotesize Same recipe re-targets any property: swap the reference set ---
+demonstrated also on aqueous solubility (AqSolDB) and red-shifted photoswitches.}
+\end{frame}
+
+% ═════════════════════════════════════════════════════════════════════════════
+\section{Engineering \& status}
+
+\begin{frame}{Engineering / infrastructure}
+\begin{itemize}\small
+  \item Dataset-agnostic loaders; \kw{ZINC20/22 downloader} (RDKit-clean corpora).
+  \item Byte-offset \kw{index} for fast uniform resampling (scales to billions).
+  \item \kw{Optional Jaqpot oracle}: offline ONNX, \kw{disk-cached} (rate-limit-proof), soft DoA.
+  \item Pydantic/YAML config; \kw{71 passing tests}; private GitHub repo.
+  \item Data: PubChem (7.2\,GB), ZINC20 subset (1.95M); example sets AqSolDB / ApisTox / Photoswitch.
+\end{itemize}
+\end{frame}
+
+\begin{frame}{Status \& roadmap}
+{\kw{Working end-to-end:}} all three stages; real QSAR oracle; multiple real-world examples.
+\vfill
+{\lab{next}}
+\begin{itemize}\small
+  \item Property \kw{classifier} objectives (e.g.\ bee-toxic vs safe) alongside structure homing.
+  \item More fingerprint / scaffold modes; pool high+low references for discriminative scaffolds.
+  \item Longer sequences; overnight \kw{ZINC} pre-training for a broader base.
+  \item Remaining RAG modes (logit-mixing, retrieval-augmented fine-tuning).
+\end{itemize}
+\end{frame}
+
+% ── Closing ───────────────────────────────────────────────────────────────────
+\begin{frame}[plain]
+  \vspace{2.2cm}\centering
+  {\color{ink}\fontsize{32}{38}\selectfont\bfseries Learn $\rightarrow$ \kw{constrain} $\rightarrow$ home.}\par\vspace{1.0em}
+  {\color{body}\normalsize Constraints imposed by RL and preserved across re-targeting;\\[2pt]
+   demonstrated on real endpoints: \kw{bee-safe agrochemicals}, solubility, photoswitches.}\par\vspace{1.6em}
+  {\color{muted}\Large Thank you.}
+\end{frame}
+
+\end{document}

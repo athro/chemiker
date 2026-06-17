@@ -1,0 +1,47 @@
+# Stage-3 RAG homing toward RED-SHIFTED MOLECULAR PHOTOSWITCHES (real-world example #3).
+# Materials / optoelectronic (non-drug) chemistry: reference = The Photoswitch Dataset's
+# visible-light-absorbing subset (E-isomer pi->pi* wavelength >= 400 nm).
+#
+#   # 1) download + build the reference (see scripts/build_photoswitch_reference.py):
+#   curl -sL -A chemiker/1.0 \
+#     "https://raw.githubusercontent.com/Ryan-Rhys/The-Photoswitch-Dataset/master/dataset/photoswitches.csv" \
+#     -o data/RAG/photoswitch/photoswitches.csv
+#   python scripts/build_photoswitch_reference.py
+#   # 2) home onto it:
+#   python scripts/finetune_rl.py --base checkpoints/base_pubchem_long.pt \
+#     --objectives config/objectives_photoswitch.yaml \
+#     --reference data/RAG/photoswitch/switch_high.smi \
+#     --device mps --output checkpoints/rl_photoswitch.pt
+#
+# Photoswitches are azobenzene-derived (aromatic, multi-ring, N=N); no drug-likeness term.
+# Mild SA shaping only. Constraints relaxed for conjugated aromatics.
+
+constraints:
+  - {property: molecular_weight, min: 150, max: 700}
+  - {property: num_rings, max: 8}
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  - {name: switch, source: rag, goal: maximize, low: 0.0, high: 1.0,
+     rag_k: 10, rag_agg: mean, weight: 1.5}
+  # light shaping so molecules stay sensible / synthesizable
+  - {name: sa, source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.2}
+
+optimization:
+  algorithm: reinvent
+  sigma: 60
+  steps: 100
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+
+# Similarity fingerprint for the source=rag objective (defaults = ECFP4 + Tanimoto).
+rag_fingerprint:
+  method: morgan
+  radius: 2
+  n_bits: 2048
+  use_features: false
+  use_chirality: false
+  metric: tanimoto

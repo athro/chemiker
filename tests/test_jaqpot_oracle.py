@@ -104,6 +104,16 @@ def test_predict_requires_model_id():
         _oracle().predict(None, 'CCO')
 
 
+def test_predict_batch_chunks_to_max_request():
+    # Jaqpot caps at 100 rows/call -> a 250-row batch must become 3 chunked calls.
+    o = _oracle(prob1=0.4)
+    o.max_request = 100
+    vals = o.predict_batch('2082', ['CCO'] * 250,
+                           output_key='jaqpotMetadata.probabilities.1')
+    assert len(vals) == 250 and all(v == 0.4 for v in vals)
+    assert o._pred.offline_calls == 3
+
+
 def test_bad_mode():
     with pytest.raises(ValueError):
         JaqpotOracle(JaqpotConfig(), mode='bogus', client=FakeClient())

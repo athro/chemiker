@@ -97,8 +97,8 @@ class FingerprintGenerator:
     # ------------------------------------------------------------------ MACCS
 
     def generate_maccs(self, mol: Chem.Mol) -> FingerprintResult:
-        """Generate MACCS keys (166 structural keys)."""
-        n_bits = 166
+        """Generate MACCS keys (166 structural keys; RDKit emits a 167-bit vector, bit 0 unused)."""
+        n_bits = 167
         try:
             fp = MACCSkeys.GenMACCSKeys(mol)
             return FingerprintResult(

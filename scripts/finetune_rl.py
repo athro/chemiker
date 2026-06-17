@@ -23,10 +23,8 @@ from chemiker.config import load_rl_config, load_config, JaqpotConfig
 from chemiker.tokenizers import get_tokenizer
 from chemiker.tokenizers.base import Vocabulary
 from chemiker.models.transformer import TransformerGenerator
-from chemiker.oracles.base import RDKitOracle
-from chemiker.oracles.jaqpot_oracle import JaqpotOracle
-from chemiker.oracles import jaqpot as jaqpot_creds
-from chemiker.rl.reward import RewardFunction
+from chemiker.rl.builders import (build_reward_function, add_fingerprint_args,
+                                  apply_fingerprint_overrides, describe_fingerprint)
 from chemiker.rl.reinforce import MolecularRLTrainer
 
 
@@ -46,6 +44,7 @@ def parse_args():
                         'prior anchors to the constrained model (preserves its constraints).')
     p.add_argument('--reference-limit', type=int, default=20000,
                    help='Max reference molecules to load into the similarity store')
+    add_fingerprint_args(p)
     p.add_argument('--device', default='cpu', choices=['cpu', 'cuda', 'mps'])
     p.add_argument('--eval-samples', type=int, default=300)
     p.add_argument('--output', default='checkpoints/rl_finetuned.pt')
@@ -55,46 +54,6 @@ def parse_args():
     p.add_argument('--sigma', type=float, default=None)
     p.add_argument('--lr', type=float, default=None)
     return p.parse_args()
-
-
-def build_oracles(rl_cfg, jaqpot_cfg: JaqpotConfig, jaqpot_mode: str = 'offline'):
-    """RDKit always; build a JaqpotOracle iff objectives need it.
-
-    Returns (oracles_dict, jaqpot_oracle_or_None).
-    """
-    oracles = {'rdkit': RDKitOracle()}
-    sources = {o.source for o in rl_cfg.objectives}
-    extra = sources - {'rdkit', 'rag'}     # 'rag' handled via the reference store
-    jaqpot = None
-    if extra:
-        if extra - {'jaqpot'}:
-            raise NotImplementedError(f'Unsupported objective source(s): {extra - {"jaqpot"}}')
-        # Force-enable for credential resolution (the user explicitly asked for jaqpot objectives).
-        cfg = jaqpot_cfg.model_copy(update={'enabled': True})
-        if not jaqpot_creds.jaqpotpy_installed():
-            raise RuntimeError('jaqpot objectives need jaqpotpy: pip install chemiker[jaqpot]')
-        jaqpot_creds.require_credentials(cfg)   # raises clearly if missing
-        jaqpot = JaqpotOracle(cfg, mode=jaqpot_mode)
-    return oracles, jaqpot
-
-
-def build_reference_store(rl_cfg, reference_path, limit):
-    """Build a MoleculeStore from a reference .smi for source=rag objectives."""
-    needs_rag = any(o.source == 'rag' for o in rl_cfg.objectives)
-    if not needs_rag:
-        return None
-    if not reference_path:
-        raise ValueError('rag objective present but --reference not given')
-    from chemiker.data.loaders import get_loader_for_file
-    from chemiker.embeddings import get_embedder
-    from chemiker.rag import MoleculeStore
-    loader = get_loader_for_file(reference_path, limit=limit, sample='head',
-                                 standardize=False, validate=False, calculate_properties=False)
-    mols = list(loader.load())
-    store = MoleculeStore(get_embedder('morgan'), metric='tanimoto')
-    store.add_molecules(mols)
-    print(f'  RAG reference store: {len(store)} molecules from {reference_path}')
-    return store
 
 
 def main():
@@ -121,21 +80,19 @@ def main():
     if args.batch_size is not None: rl_cfg.optimization.batch_size = args.batch_size
     if args.sigma is not None:      rl_cfg.optimization.sigma = args.sigma
     if args.lr is not None:         rl_cfg.optimization.learning_rate = args.lr
+    apply_fingerprint_overrides(rl_cfg, args)
 
     print(f'  Constraints: {[c.property for c in rl_cfg.constraints]}')
     print(f'  Objectives : ' + ', '.join(
         f'{o.name}({o.goal})x{o.weight}' for o in rl_cfg.objectives))
+    if any(o.source == 'rag' for o in rl_cfg.objectives):
+        print(f'  RAG fingerprint: {describe_fingerprint(rl_cfg.rag_fingerprint)}, '
+              f'metric={rl_cfg.rag_fingerprint.metric}')
 
     jaqpot_cfg = load_config(args.config).jaqpot if Path(args.config).exists() else JaqpotConfig()
-    oracles, jaqpot = build_oracles(rl_cfg, jaqpot_cfg, args.jaqpot_mode)
-    if jaqpot is not None:
-        models = sorted({o.model_id for o in rl_cfg.objectives if o.source == 'jaqpot'})
-        print(f'  Jaqpot oracle: ENABLED (models: {models})')
-
-    # Stage-3 RAG: build a reference similarity store if any objective needs it.
-    rag_store = build_reference_store(rl_cfg, args.reference, args.reference_limit)
-
-    reward_fn = RewardFunction(rl_cfg, oracles=oracles, jaqpot=jaqpot, rag_store=rag_store)
+    reward_fn = build_reward_function(
+        rl_cfg, jaqpot_cfg=jaqpot_cfg, reference_path=args.reference,
+        reference_limit=args.reference_limit, jaqpot_mode=args.jaqpot_mode)
     trainer = MolecularRLTrainer(agent, prior, reward_fn, rl_cfg.optimization, device)
 
     # before

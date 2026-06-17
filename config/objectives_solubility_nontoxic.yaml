@@ -1,0 +1,48 @@
+# Stage-3: NON-TOXIC, HIGHLY-SOLUBLE chemicals — RAG homing onto AqSolDB's highly
+# water-soluble subset while INHERITING the Stage-2 non-toxicity constraints.
+# A non-drug parallel to the other Stage-3 configs.
+#
+# Run FROM the Stage-2 (non-toxic) checkpoint so the REINVENT prior anchors there:
+#   python scripts/finetune_rl.py --base checkpoints/rl_nontoxic_v2.pt \
+#     --objectives config/objectives_solubility_nontoxic.yaml \
+#     --reference data/RAG/solubility/sol_high.smi \
+#     --device mps --output checkpoints/rl_soluble_nontoxic.pt
+#
+# Solubility homing weighted high; tox terms inherited at moderate weight (DoA-soft).
+
+constraints:
+  - {property: molecular_weight, min: 50, max: 600}
+  - {property: num_rings, max: 8}
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  # solubility homing (the Stage-3 signal) — weighted strong
+  - {name: soluble, source: rag, goal: maximize, low: 0.0, high: 1.0,
+     rag_k: 10, rag_agg: mean, weight: 2.5}
+  # inherited non-toxicity (keep it alive)
+  - {name: skin, source: jaqpot, model_id: "2082",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.8, ad: soft, ad_floor: 0.3}
+  - {name: carcinogenicity, source: jaqpot, model_id: "2081",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.8, ad: soft, ad_floor: 0.3}
+  # light shaping
+  - {name: sa, source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.2}
+
+optimization:
+  algorithm: reinvent
+  sigma: 80
+  steps: 150
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+
+rag_fingerprint:
+  method: morgan
+  radius: 2
+  n_bits: 2048
+  use_features: false
+  use_chirality: false
+  metric: tanimoto

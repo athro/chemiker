@@ -2,10 +2,11 @@
 
 import numpy as np
 import pytest
+from rdkit import Chem
 
 from chemiker.data.loaders import MoleculeData
 from chemiker.embeddings import get_embedder, EmbedderRegistry, FingerprintEmbedder
-from chemiker.rag import MoleculeStore, Retriever
+from chemiker.rag import MoleculeStore, Retriever, ScaffoldSet, murcko_scaffold
 
 
 MOLECULES = [
@@ -50,7 +51,11 @@ def test_embedder_invalid_smiles():
 
 def test_maccs_fixed_dim():
     emb = get_embedder('morgan', fingerprint_type='maccs')
-    assert emb.dim == 166
+    # RDKit emits a 167-bit MACCS vector (bit 0 unused); declared dim must match
+    # the actual embedded vector, else batch embedding broadcasts wrong.
+    assert emb.dim == 167
+    res = emb.embed_mol(Chem.MolFromSmiles('O=C(O)c1ccccc1OC(C)=O'))
+    assert res.vector.shape == (emb.dim,)
 
 
 def test_embed_batch(molecules):
@@ -127,3 +132,29 @@ def test_format_context(molecules):
     ctx = retriever.format_context(hits)
     assert 'Retrieved similar molecules' in ctx
     assert 'CCO' in ctx
+
+
+# ----------------------------------------------------------------- scaffolds
+
+def test_murcko_scaffold_acyclic_is_none():
+    assert murcko_scaffold(Chem.MolFromSmiles('CCO')) is None        # no rings
+    assert murcko_scaffold(Chem.MolFromSmiles('c1ccccc1')) is not None
+
+
+def test_scaffold_set_exact_match():
+    # three benzoic-acid-scaffold molecules + one pyridine
+    ref = [Chem.MolFromSmiles(s) for s in
+           ['O=C(O)c1ccccc1', 'O=C(O)c1ccccc1C', 'O=C(O)c1ccc(N)cc1', 'c1ccncc1']]
+    ss = ScaffoldSet(ref, mode='exact', top_k=10, min_count=2)
+    assert len(ss) >= 1                                   # benzene scaffold repeats 3x
+    # a new benzene-ring molecule matches the common (benzene) scaffold; ethane doesn't
+    assert ss.match(Chem.MolFromSmiles('O=C(O)c1ccccc1Cl')) == 1.0
+    assert ss.match(Chem.MolFromSmiles('CCO')) == 0.0
+
+
+def test_scaffold_set_similarity_is_graded():
+    ref = [Chem.MolFromSmiles(s) for s in
+           ['O=C(O)c1ccccc1', 'O=C(O)c1ccccc1C', 'O=C(O)c1ccc(N)cc1']]
+    ss = ScaffoldSet(ref, mode='similarity', top_k=10, min_count=1)
+    s = ss.match(Chem.MolFromSmiles('c1ccc2ccccc2c1'))   # naphthalene: related but not equal
+    assert 0.0 < s <= 1.0

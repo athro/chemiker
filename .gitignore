@@ -31,6 +31,16 @@ logs/
 .env
 .jaqpot.org/
 
+# ---- LaTeX build artifacts ----
+*.aux
+*.nav
+*.snm
+*.toc
+*.out
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+
 # ---- python ----
 __pycache__/
 *.py[cod]
@@ -50,6 +60,9 @@ dist/
 
 # legacy prototype (kept on disk, not in repo)
 legacy/
+
+# local-only experiments (kept on disk, never uploaded) — e.g. the UV example
+experiements_local/
 
 # handover / Claude-specific docs (keep local, not on GitHub)
 docs/HANDOVER.md

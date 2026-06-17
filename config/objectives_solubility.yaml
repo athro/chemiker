@@ -1,0 +1,48 @@
+# Stage-3 RAG homing toward HIGHLY WATER-SOLUBLE chemistry (real-world example #2).
+# General, NON-drug chemicals: reference = AqSolDB highly-soluble subset (LogS >= 0).
+#
+#   # 1) download AqSolDB + build the reference (see scripts/build_solubility_reference.py):
+#   curl -sL -A chemiker/1.0 \
+#     "https://dataverse.harvard.edu/api/access/datafile/3407241" \
+#     -o data/RAG/solubility/aqsoldb.csv
+#   python scripts/build_solubility_reference.py
+#   # 2) home onto it:
+#   python scripts/finetune_rl.py --base checkpoints/base_pubchem_long.pt \
+#     --objectives config/objectives_solubility.yaml \
+#     --reference data/RAG/solubility/sol_high.smi \
+#     --device mps --output checkpoints/rl_soluble.pt
+#
+# No drug-likeness term here — we care about general chemistry. Mild SA shaping only.
+# Small, polar molecules dominate the soluble set, so constraints are kept loose.
+
+constraints:
+  - {property: molecular_weight, min: 50, max: 600}
+  - {property: num_rings, max: 8}
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  - {name: soluble, source: rag, goal: maximize, low: 0.0, high: 1.0,
+     rag_k: 10, rag_agg: mean, weight: 1.5}
+  # light shaping so molecules stay sensible / synthesizable
+  - {name: sa, source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.2}
+
+optimization:
+  algorithm: reinvent
+  sigma: 60
+  steps: 100
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+
+# Similarity fingerprint for the source=rag objective (defaults shown = ECFP4 + Tanimoto,
+# what we use everywhere). Swap to maccs / FCFP / rdkit / atom_pair / topological_torsion
+# here or via CLI (--fp-type/--fp-radius/--fp-bits/--fp-features/--fp-metric).
+rag_fingerprint:
+  method: morgan
+  radius: 2
+  n_bits: 2048
+  use_features: false
+  use_chirality: false
+  metric: tanimoto

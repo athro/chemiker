@@ -56,11 +56,12 @@ class RewardFunction:
 
     def __init__(self, rl_config: RLConfig,
                  oracles: Optional[Dict[str, BaseOracle]] = None,
-                 jaqpot=None, rag_store=None):
+                 jaqpot=None, rag_store=None, scaffold_set=None):
         self.cfg = rl_config
         self.oracles = oracles or {'rdkit': RDKitOracle()}
         self.jaqpot = jaqpot          # optional JaqpotOracle (source='jaqpot')
         self.rag_store = rag_store    # optional MoleculeStore (source='rag', Stage-3 homing)
+        self.scaffold_set = scaffold_set  # optional ScaffoldSet (source='scaffold')
         self._total_weight = sum(o.weight for o in rl_config.objectives) or 1.0
         self._elements = set(rl_config.elements_allowed) if rl_config.elements_allowed else None
 
@@ -77,6 +78,10 @@ class RewardFunction:
             if self.rag_store is None:
                 raise RuntimeError(f"objective '{obj.name}' source=rag needs a rag_store")
             return self.rag_store.topk_similarity(smiles, k=obj.rag_k, agg=obj.rag_agg)
+        if obj.source == 'scaffold':
+            if self.scaffold_set is None:
+                raise RuntimeError(f"objective '{obj.name}' source=scaffold needs a scaffold_set")
+            return self.scaffold_set.match(mol)
         if obj.source in self.oracles:
             return self.oracles[obj.source].compute(obj.name, smiles, mol=mol)
         raise KeyError(f"No oracle for source '{obj.source}'. Available: "
@@ -167,6 +172,13 @@ class RewardFunction:
                         f"store was provided (RewardFunction(..., rag_store=...))")
                 vals = self.rag_store.batch_topk_similarity(
                     valid_smiles, k=obj.rag_k, agg=obj.rag_agg)
+            elif obj.source == 'scaffold':
+                if self.scaffold_set is None:
+                    raise RuntimeError(
+                        f"objective '{obj.name}' has source=scaffold but no scaffold_set "
+                        f"was provided (RewardFunction(..., scaffold_set=...))")
+                vals = [self.scaffold_set.match(mols[valid_idx[j]])
+                        for j in range(len(valid_idx))]
             elif obj.source in self.oracles:
                 oracle = self.oracles[obj.source]
                 vals = [oracle.compute(obj.name, valid_smiles[j], mol=mols[valid_idx[j]])

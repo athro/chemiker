@@ -87,7 +87,7 @@ class FingerprintConfig(BaseModel):
 class FingerprintsConfig(BaseModel):
     """All fingerprint configurations."""
     morgan: FingerprintConfig = FingerprintConfig(radius=2, n_bits=2048, use_features=False, use_chirality=False)
-    maccs: FingerprintConfig = FingerprintConfig(n_bits=166)
+    maccs: FingerprintConfig = FingerprintConfig(n_bits=167)
     rdkit: FingerprintConfig = FingerprintConfig(max_path=7, n_bits=2048)
     topological_torsion: FingerprintConfig = FingerprintConfig(n_bits=2048)
     atom_pair: FingerprintConfig = FingerprintConfig(n_bits=2048)
@@ -232,12 +232,33 @@ class GenerationConfig(BaseModel):
 # ============================================================================
 
 class EmbeddingConfig(BaseModel):
-    """Molecule embedding configuration (for retrieval)."""
-    method: str = 'morgan'          # registered embedder name
-    n_bits: int = 2048
-    radius: int = 2
-    use_features: bool = False
-    use_chirality: bool = False
+    """
+    Molecule embedding / fingerprint configuration (used for retrieval & RAG similarity).
+
+    `method` selects the fingerprint family; defaults reproduce what we've used so far
+    (ECFP4 = Morgan radius 2, 2048 bits, Tanimoto).
+    """
+    method: str = 'morgan'          # morgan (ECFP/FCFP) | maccs | rdkit | atom_pair | topological_torsion
+    n_bits: int = 2048              # vector length (ignored by maccs, fixed at 167 by RDKit)
+    radius: int = 2                 # Morgan radius (ECFP4=2, ECFP6=3); ignored by non-Morgan
+    use_features: bool = False      # Morgan: True -> FCFP (feature/pharmacophore-based)
+    use_chirality: bool = False     # Morgan: include chirality
+    metric: str = 'tanimoto'        # tanimoto | cosine | euclidean
+
+    @field_validator('method')
+    @classmethod
+    def _check_method(cls, v):
+        allowed = {'morgan', 'fingerprint', 'maccs', 'rdkit', 'atom_pair', 'topological_torsion'}
+        if v not in allowed:
+            raise ValueError(f'embedding method must be one of {sorted(allowed)}')
+        return v
+
+    @field_validator('metric')
+    @classmethod
+    def _check_metric(cls, v):
+        if v not in ('tanimoto', 'cosine', 'euclidean'):
+            raise ValueError("metric must be 'tanimoto', 'cosine', or 'euclidean'")
+        return v
 
 
 class RAGConfig(BaseModel):
@@ -302,6 +323,11 @@ class ObjectiveSpec(BaseModel):
     # top-k aggregated Tanimoto to the reference MoleculeStore.
     rag_k: int = 10
     rag_agg: str = 'mean'            # 'mean' or 'max' over the top-k neighbours
+    # source='scaffold': match the auto-extracted common Bemis-Murcko scaffolds of the
+    # reference set. Value in [0,1] (binary for exact/generic, soft for similarity).
+    scaffold_mode: str = 'exact'     # 'exact' | 'generic' | 'similarity'
+    scaffold_top_k: int = 20         # keep the N most common reference scaffolds
+    scaffold_min_count: int = 2      # a scaffold must appear >= this many times to count
     require_in_domain: bool = False  # jaqpot: hard-gate this objective when out of domain (legacy)
     # Applicability-domain handling for jaqpot objectives:
     #   'off'  — ignore AD
@@ -322,6 +348,13 @@ class ObjectiveSpec(BaseModel):
     def _check_ad(cls, v):
         if v not in ('off', 'hard', 'soft'):
             raise ValueError("ad must be 'off', 'hard', or 'soft'")
+        return v
+
+    @field_validator('scaffold_mode')
+    @classmethod
+    def _check_scaffold_mode(cls, v):
+        if v not in ('exact', 'generic', 'similarity'):
+            raise ValueError("scaffold_mode must be 'exact', 'generic', or 'similarity'")
         return v
 
     def ad_mode(self) -> str:
@@ -354,6 +387,9 @@ class RLConfig(BaseModel):
     invalid_reward: float = 0.0       # reward for invalid / constraint-violating molecules
     objectives: List[ObjectiveSpec] = Field(default_factory=list)
     optimization: RLOptimizationConfig = RLOptimizationConfig()
+    # Fingerprint/metric for source='rag' similarity (Stage-3 homing). YAML-editable;
+    # defaults to ECFP4 + Tanimoto (what we've used so far). CLI flags can override.
+    rag_fingerprint: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
 
 
 class SplitRatios(BaseModel):
