@@ -44,6 +44,9 @@ def parse_args():
                         'prior anchors to the constrained model (preserves its constraints).')
     p.add_argument('--reference-limit', type=int, default=20000,
                    help='Max reference molecules to load into the similarity store')
+    p.add_argument('--scaffolds', default=None,
+                   help='File of scaffold SMILES (one per line) for a source=scaffold '
+                        'objective — supplies scaffolds directly, no reference dataset needed')
     add_fingerprint_args(p)
     p.add_argument('--device', default='cpu', choices=['cpu', 'cuda', 'mps'])
     p.add_argument('--eval-samples', type=int, default=300)
@@ -92,7 +95,8 @@ def main():
     jaqpot_cfg = load_config(args.config).jaqpot if Path(args.config).exists() else JaqpotConfig()
     reward_fn = build_reward_function(
         rl_cfg, jaqpot_cfg=jaqpot_cfg, reference_path=args.reference,
-        reference_limit=args.reference_limit, jaqpot_mode=args.jaqpot_mode)
+        reference_limit=args.reference_limit, jaqpot_mode=args.jaqpot_mode,
+        scaffolds_path=args.scaffolds)
     trainer = MolecularRLTrainer(agent, prior, reward_fn, rl_cfg.optimization, device)
 
     # before

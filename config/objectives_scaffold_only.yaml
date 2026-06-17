@@ -1,0 +1,43 @@
+# Stage-3 with NO reference dataset: supply target scaffolds DIRECTLY and home toward them.
+# The `source: scaffold` objective lists the scaffolds inline (scaffold_smiles); chemiker
+# Murcko-normalises them and rewards generated molecules whose scaffold matches.
+#
+#   python scripts/finetune_rl.py --base checkpoints/base_pubchem_long.pt \
+#     --objectives config/objectives_scaffold_only.yaml \
+#     --device mps --output checkpoints/rl_scaffold.pt
+#
+# No --reference needed. (You can instead pass many scaffolds from a file with
+# --scaffolds my_scaffolds.smi and drop the scaffold_smiles list below.)
+# scaffold_mode: exact | generic (ring skeleton) | similarity (soft Tanimoto, best gradient).
+
+constraints:
+  - {property: molecular_weight, min: 100, max: 600}
+  - {property: num_rings, max: 8}
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  - name: scaffold
+    source: scaffold
+    scaffold_mode: similarity
+    goal: maximize
+    low: 0.0
+    high: 1.0
+    weight: 1.5
+    scaffold_smiles:          # target scaffolds (decorations are stripped to the Murcko core)
+      - c1ccc2[nH]ccc2c1       # indole
+      - c1ccc(-c2ccccc2)cc1    # biphenyl
+      - O=c1cc[nH]c(=O)[nH]1   # pyrimidinedione (uracil core)
+      - c1ccc2ncccc2c1         # quinoline
+      - c1ccc2[nH]c3ccccc3c2c1 # carbazole
+  # light shaping so molecules stay sensible / synthesizable
+  - {name: sa, source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.2}
+
+optimization:
+  algorithm: reinvent
+  sigma: 60
+  steps: 100
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10

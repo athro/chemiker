@@ -328,6 +328,9 @@ class ObjectiveSpec(BaseModel):
     scaffold_mode: str = 'exact'     # 'exact' | 'generic' | 'similarity'
     scaffold_top_k: int = 20         # keep the N most common reference scaffolds
     scaffold_min_count: int = 2      # a scaffold must appear >= this many times to count
+    # Supply scaffolds DIRECTLY (SMILES) instead of extracting them from a reference set;
+    # when set (here or via --scaffolds FILE), Stage 3 needs no reference dataset at all.
+    scaffold_smiles: Optional[List[str]] = None
     require_in_domain: bool = False  # jaqpot: hard-gate this objective when out of domain (legacy)
     # Applicability-domain handling for jaqpot objectives:
     #   'off'  — ignore AD

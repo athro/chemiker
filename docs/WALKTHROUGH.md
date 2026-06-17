@@ -207,6 +207,16 @@ cat data/RAG/apistox/bee_safe.smi data/RAG/apistox/bee_toxic.smi > data/RAG/apis
 A `scaffold` objective combines freely with `rag`, `jaqpot`, and `rdkit` objectives — see
 `config/objectives_apistox.yaml`, which uses both `scaffold` (similarity) and `rag`.
 
+**No dataset needed:** you can also supply the target scaffolds **directly** and skip the
+reference set entirely — inline in the YAML (`scaffold_smiles: [...]`) or via `--scaffolds
+FILE` (one scaffold SMILES per line). See `config/objectives_scaffold_only.yaml`:
+
+```bash
+python scripts/finetune_rl.py --base checkpoints/base_pubchem_long.pt \
+    --objectives config/objectives_scaffold_only.yaml \
+    --device mps --output checkpoints/rl_scaffold.pt      # no --reference
+```
+
 Stage 2 + Stage 3 are also wired as a one-shot script:
 `bash scripts/run_stage23.sh checkpoints/base_pubchem_long.pt`.
 

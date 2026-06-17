@@ -43,21 +43,45 @@ def murcko_scaffold(mol, generic: bool = False) -> Optional[str]:
 class ScaffoldSet:
     """Common scaffolds of a reference set + a [0,1] match score for new molecules."""
 
-    def __init__(self, mols, mode: str = 'exact', top_k: int = 20, min_count: int = 2):
+    def __init__(self, mols=None, mode: str = 'exact', top_k: int = 20, min_count: int = 2,
+                 scaffolds: Optional[List[str]] = None):
+        """
+        Build from a reference set (`mols`) by extracting common Murcko scaffolds, OR
+        from explicitly-supplied `scaffolds` (SMILES) — in which case no dataset is needed.
+        """
         self.mode = mode
         self.generic = (mode == 'generic')
 
-        counts: Counter = Counter()
-        for m in mols:
-            s = murcko_scaffold(m, self.generic)
-            if s:
-                counts[s] += 1
-        ranked = counts.most_common()
-        common = [s for s, c in ranked if c >= min_count]
-        if not common:                      # nothing repeats -> fall back to most frequent
-            common = [s for s, _ in ranked]
-        self.scaffolds: List[str] = common[:top_k]
-        self.counts = counts
+        if scaffolds is not None:
+            # Supplied directly. Normalise each to the matching Murcko form so candidates
+            # (also Murcko-ified at match time) compare like-for-like; keep ring-free
+            # inputs as their canonical SMILES.
+            norm: List[str] = []
+            for s in scaffolds:
+                m = Chem.MolFromSmiles(s) if isinstance(s, str) else s
+                if m is None:
+                    continue
+                ns = murcko_scaffold(m, self.generic) or (
+                    Chem.MolToSmiles(m) if m.GetNumAtoms() else None)
+                if ns:
+                    norm.append(ns)
+            self.scaffolds: List[str] = list(dict.fromkeys(norm))   # dedupe, keep order
+            self.counts = Counter(self.scaffolds)
+            self._supplied = True
+        else:
+            counts: Counter = Counter()
+            for m in (mols or []):
+                s = murcko_scaffold(m, self.generic)
+                if s:
+                    counts[s] += 1
+            ranked = counts.most_common()
+            common = [s for s, c in ranked if c >= min_count]
+            if not common:                  # nothing repeats -> fall back to most frequent
+                common = [s for s, _ in ranked]
+            self.scaffolds = common[:top_k]
+            self.counts = counts
+            self._supplied = False
+
         self._set = set(self.scaffolds)
 
         # fingerprints for 'similarity' mode
@@ -68,11 +92,13 @@ class ScaffoldSet:
             if sm is not None and sm.GetNumAtoms() > 0:
                 self._fps.append(self._gen.GetFingerprint(sm))
 
-        top = ranked[0] if ranked else ('-', 0)
-        logger.info(
-            f'ScaffoldSet: {len(self.scaffolds)} common scaffolds kept '
-            f'(mode={mode}, top_k={top_k}, min_count={min_count}); '
-            f'{len(counts)} distinct, most common "{top[0]}" x{top[1]}')
+        src = 'supplied' if self._supplied else 'extracted'
+        logger.info(f'ScaffoldSet: {len(self.scaffolds)} {src} scaffolds (mode={mode})')
+
+    @classmethod
+    def from_scaffolds(cls, scaffold_smiles: List[str], mode: str = 'exact') -> 'ScaffoldSet':
+        """Build directly from scaffold SMILES — no reference dataset required."""
+        return cls(scaffolds=scaffold_smiles, mode=mode)
 
     def __len__(self) -> int:
         return len(self.scaffolds)

@@ -22,6 +22,7 @@ def build_reward_function(
     reference_path: Optional[str] = None,
     reference_limit: int = 20000,
     jaqpot_mode: str = 'offline',
+    scaffolds_path: Optional[str] = None,
 ) -> RewardFunction:
     oracles = {'rdkit': RDKitOracle()}
     sources = {o.source for o in rl_cfg.objectives}
@@ -42,22 +43,34 @@ def build_reward_function(
         logger.info(f'Jaqpot oracle enabled (mode={jaqpot_mode}, models={models})')
 
     # Reference-set objectives (Stage-3): RAG similarity and/or scaffold matching.
-    # The reference (HIGH set, LOW set, or both pooled into one file) is loaded once
-    # and shared by both. Fingerprint/metric for RAG are user-definable; scaffold
-    # params come from the objective spec.
     rag_store = None
     scaffold_set = None
-    needs_ref = {'rag', 'scaffold'} & sources
-    if needs_ref:
+
+    # A scaffold objective can take scaffolds DIRECTLY (inline `scaffold_smiles` or a
+    # --scaffolds FILE), in which case no reference dataset is needed for it.
+    scaffold_spec = next((o for o in rl_cfg.objectives if o.source == 'scaffold'), None)
+    scaffold_direct = None
+    if scaffold_spec is not None:
+        if scaffold_spec.scaffold_smiles:
+            scaffold_direct = list(scaffold_spec.scaffold_smiles)
+        elif scaffolds_path:
+            scaffold_direct = _read_smiles_lines(scaffolds_path)
+
+    need_rag = 'rag' in sources
+    need_scaffold_from_ref = ('scaffold' in sources) and not scaffold_direct
+
+    if need_rag or need_scaffold_from_ref:
         if not reference_path:
-            raise ValueError(f'{"/".join(sorted(needs_ref))} objective present but no '
-                             f'reference set provided')
+            missing = (['rag'] if need_rag else []) + (['scaffold'] if need_scaffold_from_ref else [])
+            raise ValueError(f'{"/".join(missing)} objective present but no reference set '
+                             f'provided (supply --reference, or scaffolds via '
+                             f'scaffold_smiles / --scaffolds)')
         from chemiker.data.loaders import get_loader_for_file
         loader = get_loader_for_file(reference_path, limit=reference_limit, sample='head',
                                      standardize=False, validate=False, calculate_properties=False)
         ref_mols = list(loader.load())
 
-        if 'rag' in sources:
+        if need_rag:
             from chemiker.embeddings import get_embedder
             from chemiker.rag import MoleculeStore
             fp = rl_cfg.rag_fingerprint
@@ -69,20 +82,37 @@ def build_reward_function(
             logger.info(f'RAG reference store: {len(rag_store)} molecules from {reference_path} '
                         f'[{describe_fingerprint(fp)}, metric={fp.metric}]')
 
-        if 'scaffold' in sources:
+        if need_scaffold_from_ref:
             from rdkit import Chem
             from chemiker.rag import ScaffoldSet
-            spec = next(o for o in rl_cfg.objectives if o.source == 'scaffold')
             mols = [Chem.MolFromSmiles(getattr(m, 'smiles', '') or '') for m in ref_mols]
             scaffold_set = ScaffoldSet(
                 [m for m in mols if m is not None],
-                mode=spec.scaffold_mode, top_k=spec.scaffold_top_k,
-                min_count=spec.scaffold_min_count)
+                mode=scaffold_spec.scaffold_mode, top_k=scaffold_spec.scaffold_top_k,
+                min_count=scaffold_spec.scaffold_min_count)
             logger.info(f'Scaffold set: {len(scaffold_set)} common scaffolds from '
-                        f'{reference_path} (mode={spec.scaffold_mode})')
+                        f'{reference_path} (mode={scaffold_spec.scaffold_mode})')
+
+    if scaffold_direct:
+        from chemiker.rag import ScaffoldSet
+        scaffold_set = ScaffoldSet.from_scaffolds(scaffold_direct, mode=scaffold_spec.scaffold_mode)
+        logger.info(f'Scaffold set: {len(scaffold_set)} supplied scaffolds, no reference '
+                    f'dataset (mode={scaffold_spec.scaffold_mode})')
 
     return RewardFunction(rl_cfg, oracles=oracles, jaqpot=jaqpot,
                           rag_store=rag_store, scaffold_set=scaffold_set)
+
+
+def _read_smiles_lines(path: str) -> list:
+    """Read SMILES (first whitespace/tab field per line) from a file; skip blanks/comments."""
+    out = []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            out.append(line.split()[0].split('\t')[0])
+    return out
 
 
 # --------------------------------------------------------------------------- CLI

@@ -158,3 +158,24 @@ def test_scaffold_set_similarity_is_graded():
     ss = ScaffoldSet(ref, mode='similarity', top_k=10, min_count=1)
     s = ss.match(Chem.MolFromSmiles('c1ccc2ccccc2c1'))   # naphthalene: related but not equal
     assert 0.0 < s <= 1.0
+
+
+def test_scaffold_set_from_supplied_scaffolds():
+    # supply scaffolds directly (no reference dataset); decorated input still matches the core
+    ss = ScaffoldSet.from_scaffolds(['c1ccncc1', 'c1ccc2[nH]ccc2c1'], mode='exact')
+    assert len(ss) == 2
+    assert ss.match(Chem.MolFromSmiles('Cc1ccncc1C(=O)O')) == 1.0   # decorated pyridine
+    assert ss.match(Chem.MolFromSmiles('c1ccccc1')) == 0.0          # benzene not in set
+
+
+def test_build_reward_scaffold_only_no_reference():
+    from chemiker.config import RLConfig, ObjectiveSpec
+    from chemiker.rl.builders import build_reward_function
+    cfg = RLConfig(objectives=[ObjectiveSpec(
+        name='scaffold', source='scaffold', scaffold_mode='similarity',
+        goal='maximize', low=0.0, high=1.0, weight=1.0,
+        scaffold_smiles=['c1ccncc1', 'c1ccc2ncccc2c1'])])
+    rf = build_reward_function(cfg)          # no reference_path / scaffolds_path
+    assert rf.scaffold_set is not None and len(rf.scaffold_set) == 2
+    scores = rf.score_batch(['c1ccncc1C(=O)O', 'CCCCCC'])
+    assert scores[0] > scores[1]

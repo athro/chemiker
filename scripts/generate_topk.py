@@ -40,6 +40,8 @@ def parse_args():
     p.add_argument('--checkpoint', required=True)
     p.add_argument('--objectives', required=True, help='Reward objectives YAML (same as RL)')
     p.add_argument('--reference', default=None, help='Reference .smi for source=rag objectives')
+    p.add_argument('--scaffolds', default=None,
+                   help='File of scaffold SMILES (one per line) for a source=scaffold objective')
     add_fingerprint_args(p)
     p.add_argument('--config', default='config/default_config.yaml', help='jaqpot credential block')
     p.add_argument('--jaqpot-mode', default='offline', choices=['offline', 'online'])
@@ -73,7 +75,8 @@ def main():
               f'metric={rl_cfg.rag_fingerprint.metric}')
     jaqpot_cfg = load_config(args.config).jaqpot if Path(args.config).exists() else JaqpotConfig()
     reward_fn = build_reward_function(rl_cfg, jaqpot_cfg=jaqpot_cfg,
-                                      reference_path=args.reference, jaqpot_mode=args.jaqpot_mode)
+                                      reference_path=args.reference, jaqpot_mode=args.jaqpot_mode,
+                                      scaffolds_path=args.scaffolds)
 
     print(f'Generating up to {args.max_generate:,} (chunk {args.batch}), keeping top '
           f'{args.keep_generate} by overall reward ...')
