@@ -1,0 +1,228 @@
+"""
+Fast random-access index for large SMILES (.smi) corpora.
+
+Building an index once turns resampling into O(1) uniform random access:
+    * scan the file once, recording each line's byte offset (millions of lines/sec),
+    * optionally validate (drop unparseable) and precompute properties (MW, logP,
+      HBD, HBA, TPSA, rings) in a parallel RDKit pass,
+    * store memmap-able numpy sidecars next to the .smi.
+
+Then sampling is: pick random indices -> seek -> read line (no parsing, exactly
+uniform — unlike byte-offset seeking which over-samples long lines). Offsets are
+memmapped so it scales to ZINC22 without loading everything into RAM.
+
+Sidecars (next to <corpus>.smi):
+    <corpus>.smi.idx.npy    int64 byte offsets            (N,)
+    <corpus>.smi.idx.json   metadata (staleness, columns, prop names)
+    <corpus>.smi.props.npy  float32 properties (optional) (N, K)
+"""
+
+import json
+import os
+import re
+from dataclasses import dataclass, asdict
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+from loguru import logger
+
+# Properties available for the optional precompute pass (name -> rdkit fn).
+_PROP_FUNCS = None
+
+
+def _prop_funcs():
+    global _PROP_FUNCS
+    if _PROP_FUNCS is None:
+        from rdkit.Chem import Crippen, Descriptors, Lipinski, rdMolDescriptors
+        _PROP_FUNCS = {
+            'molecular_weight': Descriptors.MolWt,
+            'logp': Crippen.MolLogP,
+            'hbd': Lipinski.NumHDonors,
+            'hba': Lipinski.NumHAcceptors,
+            'tpsa': rdMolDescriptors.CalcTPSA,
+            'num_rings': rdMolDescriptors.CalcNumRings,
+        }
+    return _PROP_FUNCS
+
+
+def _split(line: str, delimiter: Optional[str]):
+    return line.split(delimiter) if delimiter else line.split()
+
+
+# ---- worker for the parallel validate/properties pass (module-level for pickling) ----
+def _scan_chunk(args):
+    path, start, end, smiles_col, delimiter, validate, prop_names = args
+    from rdkit import Chem
+    from rdkit import RDLogger
+    RDLogger.DisableLog('rdApp.*')
+    funcs = _prop_funcs() if prop_names else {}
+    offsets: List[int] = []
+    props: List[List[float]] = []
+    with open(path, 'rb') as f:
+        f.seek(start)
+        if start != 0:
+            f.readline()                      # skip partial line owned by previous chunk
+        while True:
+            off = f.tell()
+            if off >= end:
+                break
+            raw = f.readline()
+            if not raw:
+                break
+            parts = _split(raw.decode('utf-8', 'ignore').strip(), delimiter)
+            if len(parts) <= smiles_col:
+                continue
+            smi = parts[smiles_col]
+            if validate or prop_names:
+                mol = Chem.MolFromSmiles(smi)
+                if mol is None:
+                    continue                  # drop invalid
+                if prop_names:
+                    props.append([float(funcs[p](mol)) for p in prop_names])
+            offsets.append(off)
+    return offsets, props
+
+
+@dataclass
+class IndexMeta:
+    path: str
+    size: int
+    mtime_ns: int
+    n: int
+    smiles_col: int
+    id_col: int
+    delimiter: Optional[str]
+    validated: bool
+    prop_names: List[str]
+
+
+class SmilesIndex:
+    def __init__(self, smi_path, offsets, meta: IndexMeta, props=None):
+        self.path = str(smi_path)
+        self.offsets = offsets               # np.ndarray or memmap (int64)
+        self.meta = meta
+        self.props = props                   # np.ndarray|memmap (N,K) or None
+
+    # ---- sidecar paths ----
+    @staticmethod
+    def paths(smi_path) -> Tuple[Path, Path, Path]:
+        p = Path(smi_path)
+        return (Path(str(p) + '.idx.npy'), Path(str(p) + '.idx.json'), Path(str(p) + '.props.npy'))
+
+    def __len__(self):
+        return int(self.meta.n)
+
+    # ---- build ----
+    @classmethod
+    def build(cls, smi_path, smiles_col=0, id_col=1, delimiter=None,
+              validate=False, properties: Optional[List[str]] = None,
+              workers: Optional[int] = None) -> 'SmilesIndex':
+        smi_path = str(smi_path)
+        idx_npy, meta_json, props_npy = cls.paths(smi_path)
+        st = os.stat(smi_path)
+        prop_names = list(properties) if properties else []
+
+        if not validate and not prop_names:
+            # Fast path: pure offset scan, single pass (no parsing). Use a compact
+            # array('q') (8 bytes/entry) rather than a Python list so the index
+            # scales to billions of lines without exhausting RAM.
+            import array as _array
+            logger.info(f'Indexing {smi_path} (offsets only) ...')
+            offs = _array.array('q')
+            with open(smi_path, 'rb') as f:
+                while True:
+                    off = f.tell()
+                    if not f.readline():
+                        break
+                    offs.append(off)
+            offsets = np.frombuffer(offs, dtype=np.int64).copy()
+            props_arr = None
+        else:
+            # Parallel validate/properties pass over byte chunks.
+            import multiprocessing as mp
+            workers = workers or max(1, (os.cpu_count() or 2) - 1)
+            size = st.st_size
+            bounds = [(i * size // workers, (i + 1) * size // workers) for i in range(workers)]
+            tasks = [(smi_path, s, e, smiles_col, delimiter, validate, prop_names) for s, e in bounds]
+            logger.info(f'Indexing {smi_path} (validate={validate}, props={prop_names}, '
+                        f'workers={workers}) ...')
+            with mp.Pool(workers) as pool:
+                results = pool.map(_scan_chunk, tasks)
+            offs, prps = [], []
+            for o, p in results:               # chunks already in ascending byte order
+                offs.extend(o)
+                prps.extend(p)
+            offsets = np.asarray(offs, dtype=np.int64)
+            props_arr = np.asarray(prps, dtype=np.float32) if prop_names else None
+
+        meta = IndexMeta(path=smi_path, size=st.st_size, mtime_ns=st.st_mtime_ns,
+                         n=int(len(offsets)), smiles_col=smiles_col, id_col=id_col,
+                         delimiter=delimiter, validated=bool(validate), prop_names=prop_names)
+        np.save(idx_npy, offsets)
+        if props_arr is not None:
+            np.save(props_npy, props_arr)
+        meta_json.write_text(json.dumps(asdict(meta)))
+        logger.info(f'Indexed {meta.n:,} molecules -> {idx_npy.name}')
+        return cls(smi_path, offsets, meta, props_arr)
+
+    # ---- load ----
+    @classmethod
+    def load(cls, smi_path) -> 'SmilesIndex':
+        idx_npy, meta_json, props_npy = cls.paths(smi_path)
+        meta = IndexMeta(**json.loads(meta_json.read_text()))
+        offsets = np.load(idx_npy, mmap_mode='r')
+        props = np.load(props_npy, mmap_mode='r') if props_npy.exists() and meta.prop_names else None
+        return cls(smi_path, offsets, meta, props)
+
+    @classmethod
+    def is_fresh(cls, smi_path) -> bool:
+        idx_npy, meta_json, _ = cls.paths(smi_path)
+        if not (idx_npy.exists() and meta_json.exists()):
+            return False
+        try:
+            meta = json.loads(meta_json.read_text())
+            st = os.stat(smi_path)
+            return meta['size'] == st.st_size and meta['mtime_ns'] == st.st_mtime_ns
+        except Exception:
+            return False
+
+    @classmethod
+    def load_or_build(cls, smi_path, **build_kw) -> 'SmilesIndex':
+        if cls.is_fresh(smi_path):
+            try:
+                return cls.load(smi_path)
+            except Exception as e:
+                logger.warning(f'Rebuilding stale/corrupt index: {e}')
+        return cls.build(smi_path, **build_kw)
+
+    # ---- properties ----
+    def prop_column(self, name: str) -> Optional[np.ndarray]:
+        if self.props is None or name not in self.meta.prop_names:
+            return None
+        return np.asarray(self.props[:, self.meta.prop_names.index(name)])
+
+    def _parse(self, line: str) -> Tuple[str, Optional[str]]:
+        parts = _split(line.strip(), self.meta.delimiter)
+        smi = parts[self.meta.smiles_col] if len(parts) > self.meta.smiles_col else ''
+        zid = parts[self.meta.id_col] if len(parts) > self.meta.id_col else None
+        return smi, zid
+
+    # ---- sample ----
+    def sample(self, n: int, seed: int = 0,
+               mask: Optional[np.ndarray] = None) -> List[Tuple[str, Optional[str]]]:
+        """Uniform random sample of n (smiles, id). `mask` optionally restricts indices."""
+        pool = np.nonzero(mask)[0] if mask is not None else np.arange(self.meta.n)
+        if len(pool) == 0:
+            return []
+        rng = np.random.RandomState(seed)
+        k = min(n, len(pool))
+        chosen = pool[rng.choice(len(pool), size=k, replace=False)]
+        chosen.sort()                          # sequential disk reads
+        out = []
+        with open(self.path, 'rb') as f:
+            for i in chosen:
+                f.seek(int(self.offsets[i]))
+                line = f.readline().decode('utf-8', 'ignore')
+                out.append(self._parse(line))
+        return out

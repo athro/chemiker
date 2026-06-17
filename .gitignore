@@ -1,6 +1,8 @@
 # ---- data (never commit; large + licensed: PubChem/ZINC/Jaqpot) ----
-data/
-**/data/
+# NOTE: anchored to the dataset dirs only — must NOT match the source package
+# chemiker/data/ (a bare `data/` / `**/data/` would, and did, hide it from git).
+/data/
+scripts/data/
 *.smi
 *.smi.gz
 *.sdf
