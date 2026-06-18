@@ -36,6 +36,15 @@ python scripts/build_smiles_index.py <corpus>.smi --smiles-col 0 --id-col 1
 # Stage 1: pretrain a generic base (streaming, indexed sampling, UNFILTERED)
 python scripts/train_pubchem_streaming.py --file <corpus>.smi --no-validate --keep-charges \
     --sample-mode indexed --device mps --output checkpoints/base_generic.pt
+# Multi-GPU + faster/larger pretraining (NVIDIA): replicate across all visible GPUs,
+# fan out data prep over CPU workers, and early-stop on a k-round val-loss lookback:
+#   CUDA_VISIBLE_DEVICES=0,1,2,3 python scripts/train_pubchem_streaming.py --file <corpus>.smi \
+#       --no-validate --keep-charges --sample-mode indexed --device cuda \
+#       --data-parallel --num-workers 32 --batch-size 2048 \
+#       --chunk-size 500000 --epochs-per-round 3 --patience 3 --min-delta 1e-3 --max-rounds 40 \
+#       --output checkpoints/base_generic.pt
+# (--data-parallel: --batch-size is the EFFECTIVE batch, split across GPUs. The log reports
+#  per-round + cumulative UNIQUE sampled compounds; RL stages report unique GENERATED molecules.)
 
 # Stage 2: RL toward non-toxic molecules (optional Jaqpot QSAR oracle)
 python scripts/finetune_rl.py --base checkpoints/base_generic.pt \

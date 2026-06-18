@@ -82,6 +82,24 @@ python scripts/train_pubchem_streaming.py \
     --device mps --output checkpoints/base_pubchem_long.pt
 ```
 
+**Multi-GPU / faster pretraining (NVIDIA).** On a multi-GPU box, replicate the step across
+all visible GPUs and fan the per-round data prep (standardise + tokenise) out over CPU workers.
+Data prep also skips the Morgan-fingerprint + scaffold work that is unused for LM training, so a
+round is ~10× cheaper on the CPU side. An early-stop **patience** (k-round val-loss lookback)
+replaces the block/epsilon loop, and the log prints **unique-example** counts per stage:
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3 python scripts/train_pubchem_streaming.py \
+    --file <corpus>.smi --sample-mode indexed --no-validate --keep-charges \
+    --max-token-len 150 --chunk-size 500000 --epochs-per-round 3 \
+    --data-parallel --num-workers 32 --batch-size 2048 \      # batch is EFFECTIVE (split across GPUs)
+    --patience 3 --min-delta 1e-3 --max-rounds 40 \           # stop after 3 rounds w/o val-loss gain
+    --hidden-dim 384 --num-layers 6 --num-heads 8 \
+    --device cuda --output checkpoints/base_pubchem_long.pt
+# Stage-1 log: per-round + cumulative UNIQUE *sampled* compounds (by CID) + a final UNIQUE SUMMARY.
+# RL stages (finetune_rl.py) log per-step + total UNIQUE *generated* molecules (canonical SMILES).
+```
+
 **Architecture** (see `docs/PLAN_3STAGE.md` and the presentation for a diagram): learned
 absolute positional embeddings; 6 pre-norm causal-attention decoder blocks; d_model 384,
 8 heads (d_k 48), FFN 1536, context 122, vocab 52, weight-tied LM head, ~10.8M params;

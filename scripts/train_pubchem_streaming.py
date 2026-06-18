@@ -23,6 +23,7 @@ Example:
 """
 
 import argparse
+from multiprocessing import Pool
 from pathlib import Path
 
 import torch
@@ -30,7 +31,8 @@ from torch.utils.data import DataLoader
 from loguru import logger
 
 from chemiker.data.loaders import SmilesFileLoader
-from chemiker.data.preprocessing import MolecularDataPreprocessor
+from chemiker.data.preprocessing import MolecularDataPreprocessor, ProcessedMolecule
+from chemiker.data.smiles_index import SmilesIndex
 from chemiker.data.dataset import MolecularDataset, collate_fn
 from chemiker.tokenizers import get_tokenizer
 from chemiker.config import ModelConfig, GenerationConfig, TrainingConfig
@@ -39,6 +41,76 @@ from chemiker.models.transformer import TransformerGenerator
 from chemiker.training.callbacks import LoggingCallback
 from chemiker.training.trainer import Trainer
 from chemiker.evaluation.metrics import evaluate_generation
+
+
+# ---------------------------------------------------------------------------
+# Parallel per-round data prep.
+#
+# The default load_chunk runs single-threaded and (via preprocess_batch) also
+# computes a Morgan fingerprint + Bemis-Murcko scaffold per molecule — both
+# unused for SMILES language-model training. This fast path skips that work and
+# fans the standardise+tokenise step out across CPU workers. Worker state is
+# built once per process via the Pool initializer (fork-friendly on Linux).
+# ---------------------------------------------------------------------------
+_PROC: dict = {}
+
+
+def _init_proc(validate, std_kwargs, max_token_len):
+    from chemiker.data.loaders import SmilesFileLoader as _Loader
+    from chemiker.tokenizers import get_tokenizer as _get_tok
+    from rdkit import RDLogger
+    RDLogger.DisableLog('rdApp.*')
+    _PROC['loader'] = _Loader(
+        'x', smiles_col=0, id_col=1, standardize=True, validate=validate,
+        calculate_properties=False, standardizer_kwargs=std_kwargs,
+    )
+    _PROC['tok'] = _get_tok('smiles', canonical=True, isomeric=True)
+    _PROC['mtl'] = max_token_len
+
+
+def _proc_pairs(pairs):
+    """Standardise + tokenise a shard of (smiles, mol_id) pairs -> ProcessedMolecule."""
+    loader = _PROC['loader']
+    tok = _PROC['tok']
+    mtl = _PROC['mtl']
+    out = []
+    for smi, mid in pairs:
+        if not smi:
+            continue
+        md = loader.process_molecule(smi, mid)
+        if not (md and md.is_valid):
+            continue
+        try:
+            enc = tok.encode(md.smiles, validate=False)
+        except Exception:
+            continue
+        if not enc.is_valid:
+            continue
+        ids = enc.token_ids
+        if not (0 < len(ids) <= mtl):
+            continue
+        out.append(ProcessedMolecule(
+            smiles=md.smiles, smiles_tokens=enc.tokens,
+            smiles_token_ids=ids, mol_id=md.mol_id,
+        ))
+    return out
+
+
+def load_chunk_parallel(index, n, seed, max_token_len, validate, std_kwargs, n_workers):
+    """Indexed uniform sample of n molecules, standardised+tokenised in parallel."""
+    pairs = index.sample(n, seed=seed)          # raw (smiles, mol_id), single read
+    if n_workers <= 1 or len(pairs) < 20000:
+        _init_proc(validate, std_kwargs, max_token_len)
+        return _proc_pairs(pairs)
+    shard = (len(pairs) + n_workers - 1) // n_workers
+    shards = [pairs[i:i + shard] for i in range(0, len(pairs), shard)]
+    with Pool(n_workers, initializer=_init_proc,
+              initargs=(validate, std_kwargs, max_token_len)) as pool:
+        results = pool.map(_proc_pairs, shards)
+    out = []
+    for r in results:
+        out.extend(r)
+    return out
 
 
 def parse_args():
@@ -50,10 +122,16 @@ def parse_args():
     p.add_argument('--rounds', type=int, default=8,
                    help='Rounds per block (a new block runs if not yet converged)')
     p.add_argument('--epsilon', type=float, default=1e-3,
-                   help='Convergence threshold: stop when best val_loss improves '
-                        'by <= epsilon over a whole block')
+                   help='(legacy block mode) stop when best val_loss improves '
+                        'by <= epsilon over a whole block; ignored when --patience set')
+    p.add_argument('--patience', type=int, default=None,
+                   help='Early stopping: stop after this many consecutive rounds with '
+                        'no val_loss improvement (> --min-delta). The "k=3 lookback". '
+                        'When set, supersedes the legacy block/epsilon logic.')
+    p.add_argument('--min-delta', type=float, default=1e-3,
+                   help='Minimum val_loss decrease to count as an improvement (patience).')
     p.add_argument('--max-rounds', type=int, default=32,
-                   help='Hard cap on total rounds across all blocks')
+                   help='Hard cap on total rounds')
     p.add_argument('--val-size', type=int, default=5000)
     p.add_argument('--max-token-len', type=int, default=90)
     # data policy (Stage 1 = generic chemical language => use --no-validate)
@@ -70,9 +148,16 @@ def parse_args():
     p.add_argument('--num-heads', type=int, default=8)
     p.add_argument('--dropout', type=float, default=0.1)
     # training
-    p.add_argument('--batch-size', type=int, default=128)
+    p.add_argument('--batch-size', type=int, default=128,
+                   help='Effective batch; with --data-parallel it is split across GPUs')
     p.add_argument('--lr', type=float, default=3e-4)
     p.add_argument('--device', default='cpu', choices=['cpu', 'cuda', 'mps'])
+    p.add_argument('--data-parallel', action='store_true',
+                   help='Replicate forward/backward across all visible CUDA GPUs '
+                        '(nn.DataParallel). Effective batch is split across GPUs.')
+    p.add_argument('--num-workers', type=int, default=1,
+                   help='CPU processes for per-round data prep (standardise+tokenise). '
+                        '1 = single-threaded (legacy path).')
     p.add_argument('--seed', type=int, default=0,
                    help='Base RNG seed; round r samples with seed+r')
     p.add_argument('--val-seed', type=int, default=None,
@@ -185,6 +270,16 @@ def main():
     )
     cb = RoundEpochLogger(log_every_n_steps=200)
     trainer = Trainer(config=training_config, callbacks=[cb])
+    trainer.data_parallel = args.data_parallel
+    if args.data_parallel:
+        logger.info(f'Multi-GPU: DataParallel requested over '
+                    f'{torch.cuda.device_count()} visible CUDA device(s); '
+                    f'effective batch {args.batch_size} split across them')
+
+    # Load the byte-offset index once and reuse it for every round's parallel sample.
+    train_index = SmilesIndex.load_or_build(args.file, smiles_col=0, id_col=1)
+    logger.info(f'Index: {len(train_index):,} molecules | data-prep workers='
+                f'{args.num_workers}')
 
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -193,66 +288,111 @@ def main():
     per_round_val: list = []
     recent_train_smiles: list = []
 
-    # --- block / round loop with convergence-based continuation ---
+    # --- unique-example accounting (Stage 1: distinct SAMPLED compounds by CID) ---
+    seen_cids: set = set()
+    total_presented = 0
+
+    def do_round(round_idx, extra=''):
+        """One round: parallel sample -> unique-track -> train -> return val_loss."""
+        nonlocal total_presented
+        cb.round_idx = round_idx
+        seed_r = args.seed + round_idx
+        logger.info(f'===== ROUND {round_idx}/{args.max_rounds} (seed={seed_r}{extra}) =====')
+
+        train_data = load_chunk_parallel(
+            train_index, args.chunk_size, seed_r, args.max_token_len,
+            validate, std_kwargs, args.num_workers,
+        )
+        # Stage-1 unique accounting: distinct SAMPLED compounds by PubChem CID.
+        round_cids = set()
+        for p in train_data:
+            try:
+                round_cids.add(int(p.mol_id))
+            except (TypeError, ValueError):
+                continue
+        new_unique = len(round_cids - seen_cids)
+        seen_cids.update(round_cids)
+        total_presented += len(train_data)
+        logger.info(f'Round {round_idx}: {len(train_data):,} molecules loaded | '
+                    f'UNIQUE round_distinct={len(round_cids):,} new={new_unique:,} '
+                    f'cumulative={len(seen_cids):,} total_presented={total_presented:,}')
+
+        train_loader = DataLoader(
+            MolecularDataset(train_data, 'smiles', max_length=max_length),
+            batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn,
+        )
+        h = trainer.train(
+            model, train_loader, val_loader,
+            epochs=args.epochs_per_round, device=device,
+            reset_optimizer=(round_idx == 1),
+        )
+        history['train_loss'].extend(h['train_loss'])
+        history['val_loss'].extend(h['val_loss'])
+        rv = h['val_loss'][-1] if h['val_loss'] else float('inf')
+        per_round_val.append(rv)
+        return rv, [p.smiles for p in train_data]
+
     round_idx = 0
-    block = 0
-    while True:
-        block += 1
-        block_start_best = best_val
-        logger.info(f'########## BLOCK {block}: rounds '
-                    f'{round_idx + 1}..{round_idx + args.rounds} ##########')
-
-        for _ in range(args.rounds):
+    if args.patience is not None:
+        # --- early stopping with a k=patience lookback on val_loss ---
+        logger.info(f'Early stopping: patience={args.patience} (lookback rounds), '
+                    f'min_delta={args.min_delta}, max_rounds={args.max_rounds}')
+        no_improve = 0
+        while round_idx < args.max_rounds:
             round_idx += 1
-            cb.round_idx = round_idx
-            seed_r = args.seed + round_idx
-            logger.info(f'===== ROUND {round_idx}/{args.max_rounds} '
-                        f'(block {block}, seed={seed_r}) =====')
-
-            train_data = load_chunk(args.file, args.chunk_size, seed_r,
-                                    args.max_token_len, preprocessor, validate, std_kwargs,
-                                    sample=args.sample_mode)
-            logger.info(f'Round {round_idx}: {len(train_data)} train molecules loaded')
-            recent_train_smiles = [p.smiles for p in train_data]
-
-            train_loader = DataLoader(
-                MolecularDataset(train_data, 'smiles', max_length=max_length),
-                batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn,
-            )
-
-            h = trainer.train(
-                model, train_loader, val_loader,
-                epochs=args.epochs_per_round, device=device,
-                reset_optimizer=(round_idx == 1),
-            )
-            history['train_loss'].extend(h['train_loss'])
-            history['val_loss'].extend(h['val_loss'])
-            round_val = h['val_loss'][-1] if h['val_loss'] else float('inf')
-            per_round_val.append(round_val)
-
-            model.save(str(out))
-            tokenizer.vocabulary.save(out.with_suffix('.vocab.json'))
+            round_val, recent_train_smiles = do_round(round_idx)
+            improved = round_val < best_val - args.min_delta
             if round_val < best_val:
                 best_val = round_val
                 model.save(str(out.with_suffix('.best.pt')))
+            model.save(str(out))
+            tokenizer.vocabulary.save(out.with_suffix('.vocab.json'))
+            no_improve = 0 if improved else no_improve + 1
             logger.info(f'ROUND {round_idx} DONE | val_loss={round_val:.4f} | '
-                        f'best={best_val:.4f} | global_step={trainer.global_step} | '
-                        f'checkpoint={out}')
-
-        block_improvement = block_start_best - best_val
-        logger.info(f'BLOCK {block} done | best val_loss improved by '
-                    f'{block_improvement:.5f} (epsilon={args.epsilon}) | '
-                    f'per-round val_loss so far: '
-                    f'{[round(v, 4) for v in per_round_val]}')
-
-        if round_idx >= args.max_rounds:
+                        f'best={best_val:.4f} | no_improve={no_improve}/{args.patience} | '
+                        f'global_step={trainer.global_step} | checkpoint={out}')
+            if no_improve >= args.patience:
+                logger.info(f'Early stop: no val_loss improvement (> {args.min_delta}) in '
+                            f'{args.patience} consecutive rounds (stopped after {round_idx}).')
+                break
+        else:
             logger.info(f'Reached max_rounds={args.max_rounds} — stopping.')
-            break
-        if block_improvement <= args.epsilon:
-            logger.info(f'Levelled off (improvement {block_improvement:.5f} '
-                        f'<= epsilon {args.epsilon}) — stopping after {round_idx} rounds.')
-            break
-        logger.info(f'Not levelled off — continuing with another block of {args.rounds} rounds.')
+    else:
+        # --- legacy block / epsilon continuation (when --patience not given) ---
+        block = 0
+        while True:
+            block += 1
+            block_start_best = best_val
+            logger.info(f'########## BLOCK {block}: rounds '
+                        f'{round_idx + 1}..{round_idx + args.rounds} ##########')
+            for _ in range(args.rounds):
+                round_idx += 1
+                round_val, recent_train_smiles = do_round(round_idx, f', block {block}')
+                model.save(str(out))
+                tokenizer.vocabulary.save(out.with_suffix('.vocab.json'))
+                if round_val < best_val:
+                    best_val = round_val
+                    model.save(str(out.with_suffix('.best.pt')))
+                logger.info(f'ROUND {round_idx} DONE | val_loss={round_val:.4f} | '
+                            f'best={best_val:.4f} | global_step={trainer.global_step} | '
+                            f'checkpoint={out}')
+            block_improvement = block_start_best - best_val
+            logger.info(f'BLOCK {block} done | best val_loss improved by '
+                        f'{block_improvement:.5f} (epsilon={args.epsilon}) | '
+                        f'per-round val_loss so far: {[round(v, 4) for v in per_round_val]}')
+            if round_idx >= args.max_rounds:
+                logger.info(f'Reached max_rounds={args.max_rounds} — stopping.')
+                break
+            if block_improvement <= args.epsilon:
+                logger.info(f'Levelled off (improvement {block_improvement:.5f} '
+                            f'<= epsilon {args.epsilon}) — stopping after {round_idx} rounds.')
+                break
+            logger.info(f'Not levelled off — continuing with another block of {args.rounds}.')
+
+    logger.info(f'UNIQUE SUMMARY (Stage 1) | rounds={round_idx} | '
+                f'total_presented={total_presented:,} | '
+                f'distinct_compounds_sampled={len(seen_cids):,} '
+                f'({100 * len(seen_cids) / max(1, len(train_index)):.3f}% of corpus)')
 
     logger.info(f'Training finished after {round_idx} rounds. '
                 f'best val_loss={best_val:.4f}')
