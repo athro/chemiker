@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 import time
 
 import torch
+import torch.nn as nn
 from torch.utils.data import DataLoader
 from torch.cuda.amp import GradScaler
 from loguru import logger
@@ -33,6 +34,11 @@ class Trainer:
         self.config = config
         self.callbacks = callbacks or [LoggingCallback(config.log_every_n_steps)]
         self.should_stop = False
+        # When True and >1 CUDA GPU is visible, the forward/backward pass is
+        # replicated across GPUs via nn.DataParallel. `self.model` stays the
+        # unwrapped module (so save/generate are unaffected); only the per-step
+        # compute is parallelised. Set by the caller before train().
+        self.data_parallel = False
 
         # Will be set during train()
         self.model: Optional[BaseGenerator] = None
@@ -87,7 +93,9 @@ class Trainer:
             use_amp = self.scaler is not None
             with torch.autocast(device_type=device.type, enabled=use_amp):
                 outputs = model(batch)
-                loss = outputs['loss']
+                # .mean() reduces the per-GPU loss vector that DataParallel
+                # returns; a no-op for the single-GPU scalar case.
+                loss = outputs['loss'].mean()
                 loss = loss / self.config.gradient_accumulation_steps
 
             if self.scaler is not None:
@@ -140,7 +148,7 @@ class Trainer:
                 for k, v in batch.items()
             }
             outputs = model(batch)
-            total_loss += outputs['loss'].item()
+            total_loss += outputs['loss'].mean().item()
             num_batches += 1
 
         return total_loss / max(num_batches, 1)
@@ -180,6 +188,16 @@ class Trainer:
             self._setup_optimizer(model)
         self.should_stop = False
 
+        # Optional single-process multi-GPU. The optimizer is built on the
+        # unwrapped model's parameters (shared with DataParallel.module), so
+        # gradients land on the same tensors; only forward/backward replicate.
+        fwd_model = model
+        if (self.data_parallel and device.type == 'cuda'
+                and torch.cuda.device_count() > 1):
+            fwd_model = nn.DataParallel(model)
+            logger.info(f'DataParallel across {torch.cuda.device_count()} GPUs '
+                        f'(effective batch split per step)')
+
         history = {'train_loss': [], 'val_loss': []}
 
         self._call_callbacks('on_train_start')
@@ -192,13 +210,13 @@ class Trainer:
             self._call_callbacks('on_epoch_start', epoch=epoch)
             t0 = time.time()
 
-            train_loss = self._train_epoch(model, train_loader, device)
+            train_loss = self._train_epoch(fwd_model, train_loader, device)
             history['train_loss'].append(train_loss)
 
             metrics = {'train_loss': train_loss}
 
             if val_loader is not None:
-                val_loss = self._evaluate(model, val_loader, device)
+                val_loss = self._evaluate(fwd_model, val_loader, device)
                 history['val_loss'].append(val_loss)
                 metrics['val_loss'] = val_loss
 
