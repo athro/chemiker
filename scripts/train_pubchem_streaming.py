@@ -44,6 +44,42 @@ from chemiker.evaluation.metrics import evaluate_generation
 
 
 # ---------------------------------------------------------------------------
+# Phase-2 budget / coverage helpers (pure; module-level so they're unit-testable).
+# ---------------------------------------------------------------------------
+
+#: Hard cap on --target-coverage. With (effectively) with-replacement aggregate
+#: sampling, coverage f needs ~N*ln(1/(1-f)) draws (50% ~ 0.69N, 90% ~ 2.3N), so
+#: anything past 0.50 climbs the coupon-collector tail. We clamp rather than reject.
+MAX_TARGET_COVERAGE = 0.50
+
+
+def clamp_target_coverage(target):
+    """Clamp --target-coverage to <= 0.50. Returns (clamped_value, was_clamped)."""
+    if target is None:
+        return None, False
+    if target > MAX_TARGET_COVERAGE:
+        return MAX_TARGET_COVERAGE, True
+    return target, False
+
+
+def budget_stop_reason(total_presented, n_unique, corpus_size,
+                       max_compounds=None, target_coverage=None):
+    """Return a non-empty reason string if a budget/coverage stop has fired.
+
+    target_coverage is assumed already clamped (see clamp_target_coverage).
+    Coverage uses the existing CID unique-counter (n_unique / corpus_size).
+    """
+    if max_compounds is not None and total_presented >= max_compounds:
+        return f'max-compounds: presented {total_presented:,} >= {max_compounds:,}'
+    if target_coverage is not None:
+        cov = n_unique / max(1, corpus_size)
+        if cov >= target_coverage:
+            return (f'target-coverage: {cov:.4f} >= {target_coverage:.3f} '
+                    f'({n_unique:,}/{corpus_size:,})')
+    return ''
+
+
+# ---------------------------------------------------------------------------
 # Parallel per-round data prep.
 #
 # The default load_chunk runs single-threaded and (via preprocess_batch) also
@@ -173,6 +209,18 @@ def parse_args():
     p.add_argument('--temperature', type=float, default=0.9)
     p.add_argument('--top-k', type=int, default=30)
     p.add_argument('--top-p', type=float, default=0.9)
+    # provenance / budget (Phase-2; all optional, default OFF -> behaviour unchanged)
+    p.add_argument('--record-sampled', default=None,
+                   help='Persist a SeenSet (bloom, inchikey) of every compound drawn '
+                        'during training to this .pkl (next to the checkpoint), for '
+                        'novelty-vs-actually-sampled afterwards. Default OFF.')
+    p.add_argument('--max-compounds', type=int, default=None,
+                   help='Stop after this many compounds PRESENTED (cumulative across '
+                        'rounds). Reuses the existing presented counter. Default: no cap.')
+    p.add_argument('--target-coverage', type=float, default=None,
+                   help='Stop when UNIQUE corpus coverage (distinct sampled CIDs / corpus '
+                        'size) reaches this fraction. HARD CAP 0.50 (clamped+warned if '
+                        'higher), to stay off the coupon-collector tail. Default: no cap.')
     # io
     p.add_argument('--output', default='checkpoints/pubchem_streaming.pt')
     p.add_argument('--samples-out', default='checkpoints/streaming_samples.txt')
@@ -292,6 +340,39 @@ def main():
     seen_cids: set = set()
     total_presented = 0
 
+    # --- Phase-2 provenance/budget knobs (all optional; default OFF) ---
+    # ② sampled SeenSet (live record of every drawn compound's InChIKey).
+    from chemiker.provenance import SeenSet
+    sampled_seen = None
+    sampled_seen_path = None
+    if args.record_sampled:
+        # Size the Bloom filter to the budget if one is set, else the corpus size.
+        expected = args.max_compounds or len(train_index)
+        sampled_seen = SeenSet(backend='bloom', key='inchikey', expected_n=expected)
+        sampled_seen_path = Path(args.record_sampled)
+        logger.info(f'Recording sampled compounds -> {sampled_seen_path} '
+                    f'(bloom, inchikey, expected_n={expected:,})')
+
+    # ③ target-coverage hard cap at 0.50 (coupon-collector tail guard).
+    target_coverage, clamped = clamp_target_coverage(args.target_coverage)
+    if clamped:
+        logger.warning(f'--target-coverage {args.target_coverage} exceeds the '
+                       f'{MAX_TARGET_COVERAGE} hard cap; clamping to {MAX_TARGET_COVERAGE} '
+                       f'(with-replacement sampling needs ~0.69N draws for 50%, ~2.3N for '
+                       f'90% — staying off the coupon-collector tail).')
+    if args.max_compounds is not None:
+        logger.info(f'Compound budget: stop after {args.max_compounds:,} presented.')
+    if target_coverage is not None:
+        logger.info(f'Coverage target: stop at {target_coverage:.3f} unique corpus coverage '
+                    f'(of {len(train_index):,}).')
+
+    def budget_reached() -> str:
+        """Return a reason string if a Phase-2 stop condition has fired, else ''."""
+        return budget_stop_reason(
+            total_presented, len(seen_cids), len(train_index),
+            max_compounds=args.max_compounds, target_coverage=target_coverage,
+        )
+
     def do_round(round_idx, extra=''):
         """One round: parallel sample -> unique-track -> train -> return val_loss."""
         nonlocal total_presented
@@ -313,6 +394,9 @@ def main():
         new_unique = len(round_cids - seen_cids)
         seen_cids.update(round_cids)
         total_presented += len(train_data)
+        # ② live-record drawn compounds (InChIKey) into the sampled SeenSet.
+        if sampled_seen is not None:
+            sampled_seen.add_many(p.smiles for p in train_data)
         logger.info(f'Round {round_idx}: {len(train_data):,} molecules loaded | '
                     f'UNIQUE round_distinct={len(round_cids):,} new={new_unique:,} '
                     f'cumulative={len(seen_cids):,} total_presented={total_presented:,}')
@@ -348,9 +432,15 @@ def main():
             model.save(str(out))
             tokenizer.vocabulary.save(out.with_suffix('.vocab.json'))
             no_improve = 0 if improved else no_improve + 1
+            if sampled_seen is not None:
+                sampled_seen.save(sampled_seen_path)
             logger.info(f'ROUND {round_idx} DONE | val_loss={round_val:.4f} | '
                         f'best={best_val:.4f} | no_improve={no_improve}/{args.patience} | '
                         f'global_step={trainer.global_step} | checkpoint={out}')
+            stop_reason = budget_reached()
+            if stop_reason:
+                logger.info(f'Budget stop ({stop_reason}) — stopped after {round_idx} rounds.')
+                break
             if no_improve >= args.patience:
                 logger.info(f'Early stop: no val_loss improvement (> {args.min_delta}) in '
                             f'{args.patience} consecutive rounds (stopped after {round_idx}).')
@@ -360,6 +450,7 @@ def main():
     else:
         # --- legacy block / epsilon continuation (when --patience not given) ---
         block = 0
+        budget_stop = False
         while True:
             block += 1
             block_start_best = best_val
@@ -373,9 +464,19 @@ def main():
                 if round_val < best_val:
                     best_val = round_val
                     model.save(str(out.with_suffix('.best.pt')))
+                if sampled_seen is not None:
+                    sampled_seen.save(sampled_seen_path)
                 logger.info(f'ROUND {round_idx} DONE | val_loss={round_val:.4f} | '
                             f'best={best_val:.4f} | global_step={trainer.global_step} | '
                             f'checkpoint={out}')
+                stop_reason = budget_reached()
+                if stop_reason:
+                    logger.info(f'Budget stop ({stop_reason}) — stopped after '
+                                f'{round_idx} rounds.')
+                    budget_stop = True
+                    break
+            if budget_stop:
+                break
             block_improvement = block_start_best - best_val
             logger.info(f'BLOCK {block} done | best val_loss improved by '
                         f'{block_improvement:.5f} (epsilon={args.epsilon}) | '
@@ -393,6 +494,11 @@ def main():
                 f'total_presented={total_presented:,} | '
                 f'distinct_compounds_sampled={len(seen_cids):,} '
                 f'({100 * len(seen_cids) / max(1, len(train_index)):.3f}% of corpus)')
+
+    if sampled_seen is not None:
+        sampled_seen.save(sampled_seen_path)
+        logger.info(f'Sampled SeenSet ({len(sampled_seen):,} InChIKeys) saved -> '
+                    f'{sampled_seen_path}')
 
     logger.info(f'Training finished after {round_idx} rounds. '
                 f'best val_loss={best_val:.4f}')
