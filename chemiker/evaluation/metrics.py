@@ -3,12 +3,18 @@ Evaluation metrics for molecular generation:
 validity, uniqueness, novelty, diversity, property distributions.
 """
 
-from typing import Dict, List, Optional, Callable
+from typing import Dict, List, Optional, Callable, Union
 from collections import Counter
 
 import numpy as np
 from rdkit import Chem
 from loguru import logger
+
+# Imported lazily-typed only; avoids a hard import cycle at module load.
+try:  # pragma: no cover - import guard
+    from chemiker.provenance import SeenSet as _SeenSet
+except Exception:  # pragma: no cover
+    _SeenSet = None
 
 from chemiker.representations.fingerprints import FingerprintGenerator, SimilarityCalculator
 
@@ -35,8 +41,37 @@ def uniqueness_score(smiles_list: List[str]) -> float:
     return len(set(valid)) / len(valid)
 
 
-def novelty_score(generated: List[str], reference: List[str]) -> float:
-    """Fraction of generated molecules not present in the reference set."""
+def novelty_score(
+    generated: List[str],
+    reference: Union[List[str], 'object'],
+) -> float:
+    """Fraction of generated molecules not present in the reference set.
+
+    ``reference`` may be either a list of SMILES (the original signature,
+    rebuilt into a canonical-SMILES set each call) or a
+    :class:`chemiker.provenance.SeenSet` (a persistent membership set whose
+    ``__contains__`` is reused directly -- no set is rebuilt). The novelty
+    math is identical in both paths.
+
+    Note: a Bloom-backed ``SeenSet`` can only report false positives ("seen"),
+    so novelty against it can only be *under*-counted (never over-reported).
+    """
+    # SeenSet path: reuse its membership test (and its own standardiser path).
+    if _SeenSet is not None and isinstance(reference, _SeenSet):
+        seen = reference
+        novel = 0
+        valid = 0
+        for s in generated:
+            if not s:
+                continue
+            mol = Chem.MolFromSmiles(s)
+            if mol is not None:
+                valid += 1
+                if s not in seen:
+                    novel += 1
+        return novel / max(valid, 1)
+
+    # List path (back-compat): build a canonical-SMILES reference set.
     ref_set = set()
     for s in reference:
         mol = Chem.MolFromSmiles(s)
@@ -131,14 +166,22 @@ def property_distribution(
 
 def evaluate_generation(
     generated: List[str],
-    reference: Optional[List[str]] = None,
+    reference: Optional[Union[List[str], 'object']] = None,
+    reference_seen_set: Optional['object'] = None,
 ) -> Dict[str, float]:
     """
     Combined evaluation report for a set of generated molecules.
 
     Args:
         generated: List of generated SMILES
-        reference: Optional reference set for novelty calculation
+        reference: Optional reference set for novelty calculation. May be a
+            list of SMILES (back-compat) or a
+            :class:`chemiker.provenance.SeenSet`. When supplied, reports
+            ``novelty``.
+        reference_seen_set: Optional reference-level (②c) ``SeenSet``. When
+            supplied, reports ``novelty_reference`` -- novelty of the
+            generated molecules against the persisted reference set. May be
+            passed alongside ``reference`` or on its own.
 
     Returns:
         Dictionary of metric scores
@@ -152,6 +195,9 @@ def evaluate_generation(
 
     if reference is not None:
         metrics['novelty'] = novelty_score(generated, reference)
+
+    if reference_seen_set is not None:
+        metrics['novelty_reference'] = novelty_score(generated, reference_seen_set)
 
     # Property distributions for valid molecules
     from rdkit.Chem import Descriptors, Crippen
