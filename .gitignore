@@ -71,3 +71,7 @@ docs/HANDOVER.md
 *HANDOVER*.md
 CLAUDE.md
 **/CLAUDE.md
+
+# Adversarial-review runtime — NEVER commit (human-permission-only)
+.agents/
+coordination/

@@ -6,7 +6,11 @@ from rdkit import Chem
 
 from chemiker.data.loaders import MoleculeData
 from chemiker.embeddings import get_embedder, EmbedderRegistry, FingerprintEmbedder
-from chemiker.rag import MoleculeStore, Retriever, ScaffoldSet, murcko_scaffold
+from chemiker.rag import (
+    MoleculeStore, Retriever, ScaffoldSet, BricsScaffoldSet,
+    CombinedScaffoldSet, murcko_scaffold,
+)
+from rdkit.Chem import BRICS
 
 
 MOLECULES = [
@@ -179,3 +183,136 @@ def test_build_reward_scaffold_only_no_reference():
     assert rf.scaffold_set is not None and len(rf.scaffold_set) == 2
     scores = rf.score_batch(['c1ccncc1C(=O)O', 'CCCCCC'])
     assert scores[0] > scores[1]
+
+
+# ----------------------------------------------------------------- BRICS scaffolds
+
+# A biaryl amide: BRICS splits it into the amide carbonyl, the biphenyl core,
+# the aniline N and the terminal phenyls.
+BIARYL_AMIDE = 'O=C(Nc1ccccc1)c1ccc(-c2ccccc2)cc1'
+
+
+def test_brics_decompose_yields_multiple_fragments():
+    m = Chem.MolFromSmiles(BIARYL_AMIDE)
+    frags = BRICS.BRICSDecompose(m)
+    assert len(frags) >= 2
+
+
+def test_brics_overlap_scores_shared_block_and_zeroes_alkane():
+    # Target set mined from two biaryl molecules sharing the biphenyl core.
+    ref = [Chem.MolFromSmiles(s) for s in
+           [BIARYL_AMIDE, 'c1ccc(-c2ccc(-c3ccccc3)cc2)cc1']]
+    bs = BricsScaffoldSet.from_scaffolds([Chem.MolToSmiles(m) for m in ref], mode='overlap')
+    assert len(bs) >= 1
+    # candidate that shares a non-trivial building block scores > 0
+    assert bs.match(Chem.MolFromSmiles(BIARYL_AMIDE)) > 0.0
+    # an unrelated alkane shares nothing -> 0
+    assert bs.match(Chem.MolFromSmiles('CCCCCCCC')) == 0.0
+
+
+def test_brics_anti_gaming_lone_phenyl():
+    # anisole decomposes into {lone phenyl, methoxy}; the lone phenyl is stop-listed
+    # and the methoxy is below min_frag_atoms, so it must NOT score high against a
+    # biaryl-derived target set.
+    ref = [Chem.MolFromSmiles(s) for s in
+           [BIARYL_AMIDE, 'c1ccc(-c2ccc(-c3ccccc3)cc2)cc1']]
+    bs = BricsScaffoldSet.from_scaffolds([Chem.MolToSmiles(m) for m in ref], mode='overlap')
+    assert bs.match(Chem.MolFromSmiles('COc1ccccc1')) < 0.5     # anisole
+
+
+def test_brics_binary_mode():
+    bs = BricsScaffoldSet.from_scaffolds([BIARYL_AMIDE], mode='binary')
+    assert bs.match(Chem.MolFromSmiles(BIARYL_AMIDE)) == 1.0
+    assert bs.match(Chem.MolFromSmiles('CCCCCCCC')) == 0.0
+
+
+def test_brics_mining_is_deterministic():
+    # Building T twice from the same reference yields identical fragment sets.
+    ref = [Chem.MolFromSmiles(s) for s in
+           [BIARYL_AMIDE, 'O=C(Nc1ccccc1)c1ccncc1',
+            'c1ccc(-c2ccc(-c3ccccc3)cc2)cc1', 'O=S(=O)(Nc1ccccc1)c1ccccc1']]
+    a = BricsScaffoldSet(ref, mode='overlap', top_k=10, min_count=1)
+    b = BricsScaffoldSet(ref, mode='overlap', top_k=10, min_count=1)
+    assert a.fragments == b.fragments
+
+
+def test_brics_undecomposable_whole_molecule_matches():
+    # An undecomposable mol (octane) decomposes to {itself}; a target of the same
+    # whole molecule must match it (no acyclic->0 special-casing).
+    bs = BricsScaffoldSet.from_scaffolds(['CCCCCCCC'], mode='overlap', min_frag_atoms=1)
+    assert bs.match(Chem.MolFromSmiles('CCCCCCCC')) == 1.0
+
+
+def test_combined_scaffold_set_is_max_of_members():
+    # murcko member matches pyridine cores; brics member matches the biphenyl block.
+    murcko = ScaffoldSet.from_scaffolds(['c1ccncc1'], mode='exact')
+    brics = BricsScaffoldSet.from_scaffolds([BIARYL_AMIDE], mode='overlap')
+    combined = CombinedScaffoldSet([murcko, brics])
+    assert len(combined) == len(murcko) + len(brics)
+
+    pyridine = Chem.MolFromSmiles('Cc1ccncc1C(=O)O')   # matches murcko, not brics
+    biaryl = Chem.MolFromSmiles(BIARYL_AMIDE)           # matches brics
+    assert combined.match(pyridine) == max(murcko.match(pyridine), brics.match(pyridine))
+    assert combined.match(biaryl) == max(murcko.match(biaryl), brics.match(biaryl))
+    assert combined.match(pyridine) == 1.0              # murcko exact hit dominates
+
+
+def test_combined_objective_config_loads():
+    import tempfile, os
+    from chemiker.config import load_rl_config
+    yaml_text = (
+        'objectives:\n'
+        '  - name: scaffold\n'
+        '    source: scaffold\n'
+        '    scaffold_type: combined\n'
+        '    scaffold_types: [murcko, brics]\n'
+        '    scaffold_mode: overlap\n'
+        '    goal: maximize\n'
+        '    low: 0.0\n'
+        '    high: 1.0\n'
+        '    weight: 1.0\n'
+        '    scaffold_smiles: ["c1ccc(-c2ccccc2)cc1"]\n'
+    )
+    with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
+        f.write(yaml_text)
+        path = f.name
+    try:
+        cfg = load_rl_config(path)
+        obj = cfg.objectives[0]
+        assert obj.scaffold_type == 'combined'
+        assert obj.scaffold_types == ['murcko', 'brics']
+        assert obj.scaffold_mode == 'overlap'
+    finally:
+        os.unlink(path)
+
+
+def test_combined_brics_config_loads_through_loader():
+    from chemiker.config import load_rl_config
+    cfg = load_rl_config('config/objectives_scaffold_brics.yaml')
+    obj = next(o for o in cfg.objectives if o.source == 'scaffold')
+    assert obj.scaffold_type == 'brics'
+    assert obj.scaffold_mode == 'overlap'
+
+
+def test_build_reward_brics_supplied():
+    from chemiker.config import RLConfig, ObjectiveSpec
+    from chemiker.rl.builders import build_reward_function
+    cfg = RLConfig(objectives=[ObjectiveSpec(
+        name='scaffold', source='scaffold', scaffold_type='brics',
+        scaffold_mode='overlap', goal='maximize', low=0.0, high=1.0, weight=1.0,
+        scaffold_smiles=[BIARYL_AMIDE, 'c1ccc(-c2ccc(-c3ccccc3)cc2)cc1'])])
+    rf = build_reward_function(cfg)
+    assert rf.scaffold_set is not None and len(rf.scaffold_set) >= 1
+    scores = rf.score_batch([BIARYL_AMIDE, 'CCCCCC'])
+    assert scores[0] > scores[1]
+
+
+def test_build_reward_combined_empty_types_raises():
+    from chemiker.config import RLConfig, ObjectiveSpec
+    from chemiker.rl.builders import build_reward_function
+    cfg = RLConfig(objectives=[ObjectiveSpec(
+        name='scaffold', source='scaffold', scaffold_type='combined',
+        scaffold_mode='overlap', goal='maximize', low=0.0, high=1.0, weight=1.0,
+        scaffold_smiles=['c1ccc(-c2ccccc2)cc1'])])   # scaffold_types is None
+    with pytest.raises(ValueError):
+        build_reward_function(cfg)

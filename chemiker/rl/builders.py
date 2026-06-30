@@ -84,23 +84,57 @@ def build_reward_function(
 
         if need_scaffold_from_ref:
             from rdkit import Chem
-            from chemiker.rag import ScaffoldSet
             mols = [Chem.MolFromSmiles(getattr(m, 'smiles', '') or '') for m in ref_mols]
-            scaffold_set = ScaffoldSet(
-                [m for m in mols if m is not None],
-                mode=scaffold_spec.scaffold_mode, top_k=scaffold_spec.scaffold_top_k,
-                min_count=scaffold_spec.scaffold_min_count)
-            logger.info(f'Scaffold set: {len(scaffold_set)} common scaffolds from '
-                        f'{reference_path} (mode={scaffold_spec.scaffold_mode})')
+            ref_scaffold_mols = [m for m in mols if m is not None]
+            scaffold_set = _build_scaffold_set(scaffold_spec, ref_mols=ref_scaffold_mols)
+            logger.info(f'Scaffold set: {len(scaffold_set)} scaffolds from {reference_path} '
+                        f'(type={scaffold_spec.scaffold_type}, mode={scaffold_spec.scaffold_mode})')
 
     if scaffold_direct:
-        from chemiker.rag import ScaffoldSet
-        scaffold_set = ScaffoldSet.from_scaffolds(scaffold_direct, mode=scaffold_spec.scaffold_mode)
+        scaffold_set = _build_scaffold_set(scaffold_spec, supplied=scaffold_direct)
         logger.info(f'Scaffold set: {len(scaffold_set)} supplied scaffolds, no reference '
-                    f'dataset (mode={scaffold_spec.scaffold_mode})')
+                    f'dataset (type={scaffold_spec.scaffold_type}, mode={scaffold_spec.scaffold_mode})')
 
     return RewardFunction(rl_cfg, oracles=oracles, jaqpot=jaqpot,
                           rag_store=rag_store, scaffold_set=scaffold_set)
+
+
+def _build_one_scaffold_set(scaffold_type: str, spec, supplied=None, ref_mols=None):
+    """Build a single murcko or brics scaffold set from supplied SMILES or ref mols.
+
+    `supplied` (a list of SMILES) takes precedence over `ref_mols` (RDKit mols),
+    mirroring the existing supplied-vs-data logic.
+    """
+    if scaffold_type == 'murcko':
+        from chemiker.rag import ScaffoldSet
+        if supplied is not None:
+            return ScaffoldSet.from_scaffolds(supplied, mode=spec.scaffold_mode)
+        return ScaffoldSet(ref_mols or [], mode=spec.scaffold_mode,
+                           top_k=spec.scaffold_top_k, min_count=spec.scaffold_min_count)
+    if scaffold_type == 'brics':
+        from chemiker.rag import BricsScaffoldSet
+        if supplied is not None:
+            return BricsScaffoldSet.from_scaffolds(
+                supplied, mode=spec.scaffold_mode, min_frag_atoms=spec.min_frag_atoms)
+        return BricsScaffoldSet(ref_mols or [], mode=spec.scaffold_mode,
+                                top_k=spec.scaffold_top_k, min_count=spec.scaffold_min_count,
+                                min_frag_atoms=spec.min_frag_atoms)
+    raise ValueError(f"unknown scaffold member type '{scaffold_type}' "
+                     f"(expected 'murcko' or 'brics')")
+
+
+def _build_scaffold_set(spec, supplied=None, ref_mols=None):
+    """Dispatch on `spec.scaffold_type` -> a scaffold set (possibly combined)."""
+    if spec.scaffold_type == 'combined':
+        from chemiker.rag import CombinedScaffoldSet
+        types = spec.scaffold_types or []
+        if not types:
+            raise ValueError("scaffold_type='combined' requires a non-empty "
+                             "'scaffold_types' list (e.g. [murcko, brics])")
+        members = [_build_one_scaffold_set(t, spec, supplied=supplied, ref_mols=ref_mols)
+                   for t in types]
+        return CombinedScaffoldSet(members)
+    return _build_one_scaffold_set(spec.scaffold_type, spec, supplied=supplied, ref_mols=ref_mols)
 
 
 def _read_smiles_lines(path: str) -> list:

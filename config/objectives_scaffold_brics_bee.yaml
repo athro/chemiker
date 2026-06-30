@@ -1,0 +1,46 @@
+# Stage-3: BEE-SAFE AGROCHEMISTRY via BRICS fragment scaffolds.
+# Variant of config/objectives_apistox.yaml: the scaffold objective uses the new
+# pluggable BRICS engine (scaffold_type: brics, scaffold_mode: overlap) instead of
+# Bemis-Murcko scaffolds. The bee_safe (RAG) toxicity-homing objective and the light
+# `sa` synthesizability shaping objective are unchanged. BRICS fragments are MINED from
+# the --reference data (no inline scaffold_smiles), so run with:
+#
+#   python scripts/finetune_rl.py --base checkpoints/base_pubchem_v2.pt \
+#     --objectives config/objectives_scaffold_brics_bee.yaml \
+#     --reference data/RAG/apistox/bee_safe.smi \
+#     --device cuda --output checkpoints/rl_bee_brics_v3.pt
+
+constraints:
+  - {property: molecular_weight, min: 50, max: 600}
+  - {property: num_rings, max: 8}
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  # Reward overlap with the common BRICS fragments auto-mined from the reference.
+  # scaffold_mode: overlap -> graded fragment-overlap score in [0,1].
+  - {name: bee_scaffold, source: scaffold, scaffold_type: brics, scaffold_mode: overlap,
+     scaffold_top_k: 30, scaffold_min_count: 2,
+     goal: maximize, low: 0.0, high: 1.0, weight: 1.5}
+  # RAG similarity to the same bee-safe reference (Stage-3 homing)
+  - {name: bee_safe, source: rag, goal: maximize, low: 0.0, high: 1.0,
+     rag_k: 10, rag_agg: mean, weight: 1.0}
+  # light shaping so molecules stay sensible / synthesizable
+  - {name: sa, source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.2}
+
+optimization:
+  algorithm: reinvent
+  sigma: 60
+  steps: 100
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+
+rag_fingerprint:
+  method: morgan
+  radius: 2
+  n_bits: 2048
+  use_features: false
+  use_chirality: false
+  metric: tanimoto

@@ -1,0 +1,46 @@
+# Stage-3 with NO reference dataset: supply target BUILDING BLOCKS directly via BRICS.
+# The `source: scaffold` objective with `scaffold_type: brics` decomposes the supplied
+# whole-molecule exemplars into BRICS fragments and rewards generated molecules whose
+# own BRICS fragments overlap the target fragment set.
+#
+#   python scripts/finetune_rl.py --base checkpoints/base_pubchem_long.pt \
+#     --objectives config/objectives_scaffold_brics.yaml \
+#     --device mps --output checkpoints/rl_scaffold_brics.pt
+#
+# No --reference needed (scaffold_smiles supplies the exemplars inline; you can instead
+# pass them from a file with --scaffolds my_blocks.smi and drop the list below).
+# scaffold_mode for brics: overlap (graded |C&T|/|C|, best gradient) | binary (any-overlap 0/1).
+# min_frag_atoms drops trivial target fragments (anti-gaming); lone phenyl is stop-listed.
+
+constraints:
+  - {property: molecular_weight, min: 100, max: 600}
+  - {property: num_rings, max: 8}
+no_radicals: true
+invalid_reward: 0.0
+
+objectives:
+  - name: scaffold
+    source: scaffold
+    scaffold_type: brics
+    scaffold_mode: overlap
+    min_frag_atoms: 4
+    goal: maximize
+    low: 0.0
+    high: 1.0
+    weight: 1.5
+    scaffold_smiles:                       # whole-molecule building-block exemplars (BRICS-decomposed)
+      - O=C(Nc1ccccc1)c1ccc(-c2ccccc2)cc1  # biaryl anilide
+      - O=C(Nc1ccccc1)c1ccncc1             # pyridine carboxamide
+      - c1ccc(-c2ccc(-c3ccccc3)cc2)cc1     # terphenyl
+      - O=S(=O)(Nc1ccccc1)c1ccccc1         # benzenesulfonamide
+  # light shaping so molecules stay sensible / synthesizable
+  - {name: sa, source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.2}
+
+optimization:
+  algorithm: reinvent
+  sigma: 60
+  steps: 100
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10

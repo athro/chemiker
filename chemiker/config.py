@@ -325,9 +325,17 @@ class ObjectiveSpec(BaseModel):
     rag_agg: str = 'mean'            # 'mean' or 'max' over the top-k neighbours
     # source='scaffold': match the auto-extracted common Bemis-Murcko scaffolds of the
     # reference set. Value in [0,1] (binary for exact/generic, soft for similarity).
-    scaffold_mode: str = 'exact'     # 'exact' | 'generic' | 'similarity'
-    scaffold_top_k: int = 20         # keep the N most common reference scaffolds
-    scaffold_min_count: int = 2      # a scaffold must appear >= this many times to count
+    # scaffold_mode meaning depends on scaffold_type:
+    #   murcko -> 'exact' | 'generic' | 'similarity'
+    #   brics  -> 'overlap' (default) | 'binary'
+    scaffold_mode: str = 'exact'
+    scaffold_top_k: int = 20         # keep the N most common reference scaffolds/fragments
+    scaffold_min_count: int = 2      # a scaffold/fragment must appear >= this many times
+    # Which scaffold engine to use: Bemis-Murcko (default), BRICS fragments, or a
+    # union (combined) of several (named in `scaffold_types`).
+    scaffold_type: str = 'murcko'    # 'murcko' | 'brics' | 'combined'
+    scaffold_types: Optional[List[str]] = None  # members when scaffold_type='combined'
+    min_frag_atoms: int = 4          # BRICS: drop target fragments below this heavy-atom count
     # Supply scaffolds DIRECTLY (SMILES) instead of extracting them from a reference set;
     # when set (here or via --scaffolds FILE), Stage 3 needs no reference dataset at all.
     scaffold_smiles: Optional[List[str]] = None
@@ -356,8 +364,16 @@ class ObjectiveSpec(BaseModel):
     @field_validator('scaffold_mode')
     @classmethod
     def _check_scaffold_mode(cls, v):
-        if v not in ('exact', 'generic', 'similarity'):
-            raise ValueError("scaffold_mode must be 'exact', 'generic', or 'similarity'")
+        allowed = ('exact', 'generic', 'similarity', 'overlap', 'binary')
+        if v not in allowed:
+            raise ValueError(f"scaffold_mode must be one of {allowed}")
+        return v
+
+    @field_validator('scaffold_type')
+    @classmethod
+    def _check_scaffold_type(cls, v):
+        if v not in ('murcko', 'brics', 'combined'):
+            raise ValueError("scaffold_type must be 'murcko', 'brics', or 'combined'")
         return v
 
     def ad_mode(self) -> str:
