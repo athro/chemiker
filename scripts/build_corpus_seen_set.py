@@ -1,64 +1,109 @@
 #!/usr/bin/env python3
 """
-Build a persistent corpus :class:`SeenSet` from a flat ``.smi`` file.
+Build a persistent corpus :class:`SeenSet` from a corpus of molecules.
 
-Streams the corpus once (one line at a time -- never loads the whole file) and
-records each compound's identity key (default InChIKey, after the project
-standardiser) into a Bloom-backed ``SeenSet``, then persists it to a ``.seen.pkl``.
+The corpus may be a single flat ``.smi`` file, a single ``.sdf``/``.sdf.gz``
+file, OR a whole directory / glob of such files (e.g. titan's ~30 ``.sdf.gz``
+shards). Every file is streamed once via :func:`get_loader_for_file` (one
+molecule at a time -- never loads a whole file) and each compound's identity
+key (default InChIKey, after the project standardiser) is recorded into a
+Bloom-backed ``SeenSet``. All inputs accumulate into ONE set, which is then
+persisted to a ``.seen.pkl``.
+
 The resulting set lets novelty of generated molecules be computed against the
 WHOLE source corpus across runs (Phase-1 wired ``novelty_score`` /
 ``evaluate_generation`` to accept a ``SeenSet``).
 
 This is the CODE; running it on the full ~10^8-mol PubChem dump is scheduled
-separately (it is a multi-hour RDKit pass). Progress is logged every ~1M lines
-so a long run is observable / resumable-friendly.
+separately (it is a multi-hour RDKit pass). Progress is logged every ~1M
+molecules with running totals so a long run is observable / resumable-friendly.
 
 Examples:
-    # tiny test corpus
+    # tiny test corpus (single flat .smi -- unchanged usage)
     python scripts/build_corpus_seen_set.py --file data/tiny.smi --out tiny.seen.pkl
 
-    # full PubChem (give --expected-n so the Bloom filter is sized correctly)
+    # a directory of .sdf.gz shards (titan's real corpus)
+    python scripts/build_corpus_seen_set.py \
+        --file data/downloads/chembl --glob '*.sdf.gz' \
+        --out checkpoints/corpus.seen.pkl --expected-n 30000000
+
+    # an explicit glob
+    python scripts/build_corpus_seen_set.py \
+        --file 'data/downloads/chembl/*.sdf.gz' \
+        --out checkpoints/corpus.seen.pkl --expected-n 30000000
+
+    # full PubChem .smi (give --expected-n so the Bloom filter is sized right)
     python scripts/build_corpus_seen_set.py \
         --file data/downloads/pubchem/pubchem_2026-05-18.smi \
         --out checkpoints/pubchem_corpus.seen.pkl --expected-n 120000000
 """
 
 import argparse
+import glob as _glob
 import time
 from pathlib import Path
 
 from loguru import logger
 
+from chemiker.data.loaders import get_loader_for_file
 from chemiker.provenance import SeenSet
 
 
 LOG_EVERY = 1_000_000
 
+# Extensions whose loader (SmilesFileLoader) understands smiles_col / delimiter.
+_SMI_SUFFIXES = ('.smi', '.smiles', '.txt')
+
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--file', required=True, help='Path to the .smi corpus')
+    p.add_argument('--file', required=True,
+                   help='Corpus input: a FILE, a DIRECTORY (scanned with '
+                        '--glob), or a glob pattern')
+    p.add_argument('--glob', default='*.sdf.gz',
+                   help='Glob applied when --file is a directory (default: '
+                        '*.sdf.gz)')
     p.add_argument('--out', required=True, help='Output .seen.pkl path')
-    p.add_argument('--smiles-col', type=int, default=0)
+    p.add_argument('--smiles-col', type=int, default=0,
+                   help='SMILES column index for .smi inputs')
     p.add_argument('--delimiter', default=None,
-                   help='Column separator (default: any whitespace)')
+                   help='Column separator for .smi inputs (default: whitespace)')
     p.add_argument('--key', default='inchikey', choices=['inchikey', 'canonical_smiles'])
     p.add_argument('--backend', default='bloom', choices=['bloom', 'exact'],
                    help='Membership backend (default bloom for corpus scale)')
     p.add_argument('--limit', type=int, default=None,
-                   help='Stop after this many lines (testing / partial builds)')
+                   help='Global cap on molecules read across ALL files '
+                        '(testing / partial builds)')
     p.add_argument('--expected-n', type=int, default=None,
                    help='Expected molecule count (sizes the Bloom filter). '
                         'Defaults to --limit, else a 10M placeholder; pass the real '
                         'count for full-corpus runs.')
     p.add_argument('--save-every', type=int, default=0,
-                   help='Periodically persist after this many lines (0 = only at end)')
+                   help='Periodically persist after this many molecules '
+                        '(0 = only at end)')
     return p.parse_args()
 
 
+def _resolve_files(path: str, glob_pat: str):
+    """Resolve --file (a file, directory, or glob) to a SORTED list of files."""
+    p = Path(path)
+    if p.is_dir():
+        files = sorted(str(f) for f in p.glob(glob_pat) if f.is_file())
+    elif p.is_file():
+        files = [str(p)]
+    else:
+        # Treat as a glob pattern (also covers a non-existent literal path,
+        # which yields an empty list -> clear error below).
+        files = sorted(f for f in _glob.glob(path) if Path(f).is_file())
+    return files
+
+
 def _iter_smiles(path, smiles_col, delimiter, limit):
-    """Yield SMILES strings from a .smi file, one line at a time."""
+    """Yield SMILES strings from a flat ``.smi`` file, one line at a time.
+
+    Retained for backward compatibility (callers/tests use this directly).
+    """
     n = 0
     with open(path, 'r', encoding='utf-8', errors='ignore') as f:
         for line in f:
@@ -74,35 +119,83 @@ def _iter_smiles(path, smiles_col, delimiter, limit):
                 break
 
 
+def _iter_file_smiles(path, smiles_col, delimiter, remaining):
+    """Yield up to ``remaining`` SMILES from one file via ``get_loader_for_file``.
+
+    The loader is configured to do NO standardisation / validation / property
+    work -- it just hands back raw SMILES, since the ``SeenSet`` re-parses and
+    standardises each one itself for keying. ``smiles_col`` / ``delimiter`` are
+    only meaningful for flat SMILES inputs (the SDF loader ignores them).
+    """
+    name = str(path).lower()
+    kwargs = dict(standardize=False, validate=False, calculate_properties=False)
+    if name.endswith(_SMI_SUFFIXES):
+        kwargs.update(smiles_col=smiles_col, delimiter=delimiter)
+
+    loader = get_loader_for_file(path, **kwargs)
+    n = 0
+    for mol in loader.load():
+        smi = getattr(mol, 'smiles', None)
+        if not smi:
+            continue
+        yield smi
+        n += 1
+        if remaining is not None and n >= remaining:
+            break
+
+
 def main():
     args = parse_args()
     expected_n = args.expected_n or args.limit or 10_000_000
 
+    files = _resolve_files(args.file, args.glob)
+    if not files:
+        raise SystemExit(
+            f'No input files resolved from --file={args.file!r} '
+            f'(glob={args.glob!r}). Pass a file, a directory containing '
+            f'matching files, or a glob pattern.'
+        )
+
     logger.info('Building corpus SeenSet')
-    logger.info(f'  file={args.file} key={args.key} backend={args.backend} '
-                f'expected_n={expected_n:,}')
+    logger.info(f'  inputs={len(files)} file(s) key={args.key} '
+                f'backend={args.backend} expected_n={expected_n:,}')
+    for f in files:
+        logger.info(f'    - {f}')
 
     seen = SeenSet(backend=args.backend, key=args.key, expected_n=expected_n)
 
     out = Path(args.out)
     t0 = time.time()
-    n_lines = 0
-    for smi in _iter_smiles(args.file, args.smiles_col, args.delimiter, args.limit):
-        seen.add(smi)
-        n_lines += 1
-        if n_lines % LOG_EVERY == 0:
-            dt = time.time() - t0
-            rate = n_lines / dt if dt else 0
-            logger.info(f'  {n_lines:,} lines | added={len(seen):,} '
-                        f'skipped={seen.n_skipped:,} | {rate:,.0f} lines/s')
-        if args.save_every and n_lines % args.save_every == 0:
-            seen.save(out)
-            logger.info(f'  checkpoint -> {out} ({n_lines:,} lines)')
+    n_total = 0          # molecules read across all files
+    files_done = 0
+    next_log = LOG_EVERY
+    next_save = args.save_every if args.save_every else None
+
+    for path in files:
+        remaining = None if args.limit is None else max(0, args.limit - n_total)
+        if remaining == 0:
+            break
+        for smi in _iter_file_smiles(path, args.smiles_col, args.delimiter, remaining):
+            seen.add(smi)
+            n_total += 1
+            if n_total >= next_log:
+                next_log += LOG_EVERY
+                dt = time.time() - t0
+                rate = n_total / dt if dt else 0
+                logger.info(f'  {n_total:,} mols | added={len(seen):,} '
+                            f'skipped={seen.n_skipped:,} | files_done={files_done} '
+                            f'| {rate:,.0f} mols/s')
+            if next_save is not None and n_total >= next_save:
+                next_save += args.save_every
+                seen.save(out)
+                logger.info(f'  checkpoint -> {out} ({n_total:,} mols)')
+        files_done += 1
 
     seen.save(out)
     dt = time.time() - t0
-    logger.info(f'Done: {n_lines:,} lines | unique/added={len(seen):,} | '
-                f'skipped={seen.n_skipped:,} | {dt:.1f}s -> {out}')
+    logger.info(f'Done: {n_total:,} mols across {files_done}/{len(files)} file(s) '
+                f'| unique/added={len(seen):,} | skipped={seen.n_skipped:,} '
+                f'| {dt:.1f}s -> {out}')
 
 
 if __name__ == '__main__':
