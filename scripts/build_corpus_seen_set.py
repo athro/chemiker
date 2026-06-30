@@ -58,12 +58,25 @@ _SMI_SUFFIXES = ('.smi', '.smiles', '.txt')
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--file', required=True,
+    p.add_argument('--file',
                    help='Corpus input: a FILE, a DIRECTORY (scanned with '
-                        '--glob), or a glob pattern')
+                        '--glob), or a glob pattern. (Omit when using '
+                        '--file-list or --merge.)')
+    p.add_argument('--file-list',
+                   help='Path to a text file of input paths (one per line; '
+                        'blank lines and #-comments ignored). Lets a worker '
+                        'process an arbitrary SUBSET of the corpus. Mutually '
+                        'exclusive with --file.')
     p.add_argument('--glob', default='*.sdf.gz',
                    help='Glob applied when --file is a directory (default: '
                         '*.sdf.gz)')
+    p.add_argument('--merge', action='store_true',
+                   help='MERGE MODE: instead of building, load the shard '
+                        '.seen.pkl paths given as positional arguments and '
+                        'OR/union-merge them into --out. All shards must share '
+                        '(backend, key, std_kwargs) and, for bloom, (m, k).')
+    p.add_argument('shards', nargs='*',
+                   help='In --merge mode, the shard .seen.pkl paths to merge.')
     p.add_argument('--out', required=True, help='Output .seen.pkl path')
     p.add_argument('--smiles-col', type=int, default=0,
                    help='SMILES column index for .smi inputs')
@@ -97,6 +110,58 @@ def _resolve_files(path: str, glob_pat: str):
         # which yields an empty list -> clear error below).
         files = sorted(f for f in _glob.glob(path) if Path(f).is_file())
     return files
+
+
+def _read_file_list(path):
+    """Read input file paths from a text file (one per line).
+
+    Blank lines and lines whose first non-space char is ``#`` are ignored.
+    Returns the paths in the order given (de-duplicated, order-preserving).
+    """
+    seen = set()
+    files = []
+    with open(path, 'r', encoding='utf-8') as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            if line not in seen:
+                seen.add(line)
+                files.append(line)
+    return files
+
+
+def _do_merge(shard_paths, out):
+    """Load and merge shard ``.seen.pkl`` files into one SeenSet saved to ``out``.
+
+    Verifies every shard agrees on (backend, key, std_kwargs) and -- for the
+    bloom backend -- on the filter parameters (m, k); :meth:`SeenSet.merge_from`
+    raises a clear error otherwise.
+    """
+    if not shard_paths:
+        raise SystemExit('--merge requires one or more shard .seen.pkl paths.')
+
+    logger.info(f'Merging {len(shard_paths)} shard(s) -> {out}')
+    merged = None
+    for i, sp in enumerate(shard_paths):
+        if not Path(sp).is_file():
+            raise SystemExit(f'Shard not found: {sp}')
+        shard = SeenSet.load(sp)
+        if merged is None:
+            merged = shard
+            bloom = merged.meta.get('bloom')
+            logger.info(f'  base shard {i}: {sp} | backend={merged.backend} '
+                        f'key={merged.key} len={len(merged):,}'
+                        + (f' m={bloom["m"]} k={bloom["k"]}' if bloom else ''))
+        else:
+            merged.merge_from(shard)
+            logger.info(f'  merged shard {i}: {sp} | cumulative len={len(merged):,}')
+
+    out = Path(out)
+    merged.save(out)
+    logger.info(f'Done merging {len(shard_paths)} shard(s) | '
+                f'len={len(merged):,} skipped={merged.n_skipped:,} -> {out}')
+    return merged
 
 
 def _iter_smiles(path, smiles_col, delimiter, limit):
@@ -146,9 +211,37 @@ def _iter_file_smiles(path, smiles_col, delimiter, remaining):
 
 def main():
     args = parse_args()
+
+    # ---- merge mode (load shard pkls, OR/union-merge, save) ---------------
+    if args.merge:
+        if args.file or args.file_list:
+            raise SystemExit('--merge cannot be combined with --file / --file-list.')
+        _do_merge(args.shards, args.out)
+        return
+
+    if args.shards:
+        raise SystemExit(
+            'Positional shard paths are only valid with --merge: '
+            f'got {args.shards!r}.'
+        )
+
+    # ---- build mode ------------------------------------------------------
     expected_n = args.expected_n or args.limit or 10_000_000
 
-    files = _resolve_files(args.file, args.glob)
+    if args.file and args.file_list:
+        raise SystemExit('--file and --file-list are mutually exclusive.')
+    if args.file_list:
+        files = _read_file_list(args.file_list)
+        if not files:
+            raise SystemExit(
+                f'No input files read from --file-list={args.file_list!r} '
+                '(empty after dropping blanks/comments).'
+            )
+    elif args.file:
+        files = _resolve_files(args.file, args.glob)
+    else:
+        raise SystemExit('One of --file, --file-list or --merge is required.')
+
     if not files:
         raise SystemExit(
             f'No input files resolved from --file={args.file!r} '

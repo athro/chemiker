@@ -304,3 +304,108 @@ def test_bloom_filter_fp_rate_in_bounds():
     fp = sum(1 for i in range(5000) if f'OUT{i}' in bf)
     # Empirical FP rate should be in the right ballpark (generous bound).
     assert fp / 5000 < 0.05
+
+
+# ---------------------------------------------------------------------------
+# Bloom OR-merge (_BloomFilter.merge_inplace) -- identical (m, k) merges exactly
+# ---------------------------------------------------------------------------
+
+def _bloom(expected_n=1000, fp_rate=0.01):
+    return _BloomFilter(*_optimal_bloom_params(expected_n, fp_rate),
+                        fp_rate=fp_rate, expected_n=expected_n)
+
+
+def test_bloom_merge_inplace_unions_membership():
+    # Shard A over {m1, m2}, shard B over {m3}, same expected_n -> same (m, k).
+    a = _bloom(); b = _bloom()
+    a.add('M1'); a.add('M2')
+    b.add('M3')
+    a.merge_inplace(b)
+    for kk in ('M1', 'M2', 'M3'):
+        assert kk in a                      # union membership, no false negatives
+    assert a.n_added == 3                    # counts summed
+
+
+def test_bloom_merge_equals_single_filter_over_union():
+    """OR-merging matched (m, k) filters == one filter built over the union."""
+    a = _bloom(); b = _bloom()
+    items_a = [f'A{i}' for i in range(50)]
+    items_b = [f'B{i}' for i in range(50)]
+    for kk in items_a:
+        a.add(kk)
+    for kk in items_b:
+        b.add(kk)
+    a.merge_inplace(b)
+
+    control = _bloom()
+    for kk in items_a + items_b:
+        control.add(kk)
+
+    # Bit-for-bit identical, and they agree on positives + negatives.
+    assert bytes(a._bits) == bytes(control._bits)
+    for kk in items_a + items_b:
+        assert kk in a and kk in control
+    for kk in (f'NEG{i}' for i in range(50)):
+        assert (kk in a) == (kk in control)
+
+
+def test_bloom_merge_inplace_mismatched_params_raises():
+    a = _bloom(expected_n=1000)
+    b = _bloom(expected_n=9_000_000)        # different m, k
+    assert (a.m_bits, a.k_hashes) != (b.m_bits, b.k_hashes)
+    with pytest.raises(ValueError):
+        a.merge_inplace(b)
+
+
+# ---------------------------------------------------------------------------
+# SeenSet.merge_from -- exact union + bloom path; incompatible raises
+# ---------------------------------------------------------------------------
+
+def test_seenset_merge_from_exact_union():
+    a = SeenSet(backend='exact')
+    b = SeenSet(backend='exact')
+    a.add_many(CORPUS[:4])
+    b.add_many(CORPUS[4:])
+    a.merge_from(b)
+    for smi in CORPUS:
+        assert smi in a                      # full union present
+    assert len(a) == len(CORPUS)
+    for smi in NOVEL:
+        assert smi not in a
+
+
+def test_seenset_merge_from_bloom_union():
+    a = SeenSet(backend='bloom', expected_n=1000)
+    b = SeenSet(backend='bloom', expected_n=1000)
+    a.add_many(CORPUS[:4])
+    b.add_many(CORPUS[4:])
+    a.merge_from(b)
+    for smi in CORPUS:
+        assert smi in a                      # no false negatives across the union
+
+
+def test_seenset_merge_from_incompatible_backend_raises():
+    a = SeenSet(backend='exact')
+    b = SeenSet(backend='bloom', expected_n=1000)
+    with pytest.raises(ValueError):
+        a.merge_from(b)
+
+
+def test_seenset_merge_from_incompatible_key_raises():
+    a = SeenSet(backend='exact', key='inchikey')
+    b = SeenSet(backend='exact', key='canonical_smiles')
+    with pytest.raises(ValueError):
+        a.merge_from(b)
+
+
+def test_seenset_merge_from_incompatible_bloom_params_raises():
+    a = SeenSet(backend='bloom', expected_n=1000)
+    b = SeenSet(backend='bloom', expected_n=9_000_000)
+    with pytest.raises(ValueError):
+        a.merge_from(b)
+
+
+def test_seenset_merge_from_returns_self():
+    a = SeenSet(backend='exact')
+    b = SeenSet(backend='exact')
+    assert a.merge_from(b) is a
