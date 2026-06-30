@@ -1,8 +1,12 @@
 """Tests for Phase-2 ②a: the corpus SeenSet builder script."""
 
+import gzip
 import importlib.util
 import sys
 from pathlib import Path
+
+import pytest
+from rdkit import Chem
 
 from chemiker.provenance import SeenSet
 
@@ -80,3 +84,56 @@ def test_builder_limit(tmp_path):
     assert len(seen) == 2
     assert IN_CORPUS[0] in seen and IN_CORPUS[1] in seen
     assert IN_CORPUS[3] not in seen
+
+
+# --- SDF.gz + directory / multi-file support -------------------------------
+
+def _write_sdf_gz(path, smiles_list):
+    """Write a gzip-compressed SDF with the given SMILES (2D-embedded mols)."""
+    with gzip.open(path, 'wt') as fh:
+        writer = Chem.SDWriter(fh)
+        for smi in smiles_list:
+            mol = Chem.MolFromSmiles(smi)
+            assert mol is not None, smi
+            writer.write(mol)
+        writer.close()
+    return path
+
+
+def test_builder_sdf_gz_membership(tmp_path):
+    sdf = tmp_path / 'tiny.sdf.gz'
+    mols = IN_CORPUS[:3]
+    _write_sdf_gz(sdf, mols)
+    out = tmp_path / 'sdf.seen.pkl'
+    _run(['--file', str(sdf), '--out', str(out), '--backend', 'exact'])
+
+    seen = SeenSet.load(out)
+    for m in mols:
+        assert m in seen                  # every mol in the .sdf.gz is present
+    assert NOT_IN_CORPUS[0] not in seen   # an unrelated mol is absent
+    assert len(seen) == len(mols)
+
+
+def test_builder_directory_is_union(tmp_path):
+    corpus_dir = tmp_path / 'corpus'
+    corpus_dir.mkdir()
+    _write_sdf_gz(corpus_dir / 'a.sdf.gz', IN_CORPUS[:2])
+    _write_sdf_gz(corpus_dir / 'b.sdf.gz', IN_CORPUS[2:])
+    out = tmp_path / 'dir.seen.pkl'
+    _run(['--file', str(corpus_dir), '--glob', '*.sdf.gz',
+          '--out', str(out), '--backend', 'exact'])
+
+    seen = SeenSet.load(out)
+    for m in IN_CORPUS:                    # union of both shard files
+        assert m in seen
+    assert len(seen) == len(IN_CORPUS)
+    assert NOT_IN_CORPUS[0] not in seen
+
+
+def test_builder_empty_input_errors(tmp_path):
+    empty = tmp_path / 'empty'
+    empty.mkdir()
+    out = tmp_path / 'never.seen.pkl'
+    with pytest.raises(SystemExit):
+        _run(['--file', str(empty), '--glob', '*.sdf.gz', '--out', str(out)])
+    assert not out.exists()
