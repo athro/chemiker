@@ -137,3 +137,83 @@ def test_builder_empty_input_errors(tmp_path):
     with pytest.raises(SystemExit):
         _run(['--file', str(empty), '--glob', '*.sdf.gz', '--out', str(out)])
     assert not out.exists()
+
+
+# --- --file-list (process an arbitrary subset of files) --------------------
+
+def test_builder_file_list(tmp_path):
+    corpus_dir = tmp_path / 'corpus'
+    corpus_dir.mkdir()
+    _write_sdf_gz(corpus_dir / 'a.sdf.gz', IN_CORPUS[:2])
+    _write_sdf_gz(corpus_dir / 'b.sdf.gz', IN_CORPUS[2:])
+
+    # file-list with one comment + a blank line, naming only the FIRST file.
+    flist = tmp_path / 'group_0.txt'
+    flist.write_text(f'# my subset\n\n{corpus_dir / "a.sdf.gz"}\n')
+
+    out = tmp_path / 'sub.seen.pkl'
+    _run(['--file-list', str(flist), '--out', str(out), '--backend', 'exact'])
+    seen = SeenSet.load(out)
+    for m in IN_CORPUS[:2]:
+        assert m in seen
+    assert len(seen) == 2               # only the listed file was read
+
+
+# --- --merge (recombine shard pkls) ----------------------------------------
+
+def test_merge_cli_is_union(tmp_path):
+    # Build two shard pkls from disjoint tiny inputs, same expected_n (bloom).
+    a_dir = tmp_path / 'a'; a_dir.mkdir()
+    b_dir = tmp_path / 'b'; b_dir.mkdir()
+    _write_sdf_gz(a_dir / 'a.sdf.gz', IN_CORPUS[:2])
+    _write_sdf_gz(b_dir / 'b.sdf.gz', IN_CORPUS[2:])
+
+    shard_a = tmp_path / 'shard_a.seen.pkl'
+    shard_b = tmp_path / 'shard_b.seen.pkl'
+    _run(['--file', str(a_dir / 'a.sdf.gz'), '--out', str(shard_a),
+          '--backend', 'bloom', '--expected-n', '1000'])
+    _run(['--file', str(b_dir / 'b.sdf.gz'), '--out', str(shard_b),
+          '--backend', 'bloom', '--expected-n', '1000'])
+
+    merged_out = tmp_path / 'merged.seen.pkl'
+    _run(['--merge', '--out', str(merged_out), str(shard_a), str(shard_b)])
+
+    merged = SeenSet.load(merged_out)
+    assert merged.backend == 'bloom'
+    for m in IN_CORPUS:                  # union membership across both shards
+        assert m in merged
+
+
+def test_merge_cli_exact_union(tmp_path):
+    a_dir = tmp_path / 'a'; a_dir.mkdir()
+    b_dir = tmp_path / 'b'; b_dir.mkdir()
+    _write_sdf_gz(a_dir / 'a.sdf.gz', IN_CORPUS[:2])
+    _write_sdf_gz(b_dir / 'b.sdf.gz', IN_CORPUS[2:])
+
+    shard_a = tmp_path / 'sa.seen.pkl'
+    shard_b = tmp_path / 'sb.seen.pkl'
+    _run(['--file', str(a_dir / 'a.sdf.gz'), '--out', str(shard_a), '--backend', 'exact'])
+    _run(['--file', str(b_dir / 'b.sdf.gz'), '--out', str(shard_b), '--backend', 'exact'])
+
+    merged_out = tmp_path / 'm.seen.pkl'
+    _run(['--merge', '--out', str(merged_out), str(shard_a), str(shard_b)])
+    merged = SeenSet.load(merged_out)
+    for m in IN_CORPUS:
+        assert m in merged
+    assert len(merged) == len(IN_CORPUS)
+    assert NOT_IN_CORPUS[0] not in merged
+
+
+def test_merge_cli_requires_shards(tmp_path):
+    out = tmp_path / 'm.seen.pkl'
+    with pytest.raises(SystemExit):
+        _run(['--merge', '--out', str(out)])
+
+
+def test_file_and_file_list_mutually_exclusive(tmp_path):
+    smi = _write_corpus(tmp_path)
+    flist = tmp_path / 'fl.txt'
+    flist.write_text(str(smi) + '\n')
+    out = tmp_path / 'x.seen.pkl'
+    with pytest.raises(SystemExit):
+        _run(['--file', str(smi), '--file-list', str(flist), '--out', str(out)])

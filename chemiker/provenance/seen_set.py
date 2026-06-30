@@ -134,6 +134,36 @@ class _BloomFilter:
         bf._bits = bytearray(state['bits'])
         return bf
 
+    def merge_inplace(self, other: '_BloomFilter') -> '_BloomFilter':
+        """OR-merge ``other`` into this filter, in place.
+
+        Bloom filters with identical ``(m_bits, k_hashes)`` produced over
+        disjoint or overlapping item streams can be merged *exactly* by ORing
+        their bit arrays: the result is bit-for-bit equal to a single filter
+        (same m, k) built over the union of both streams. This is what lets a
+        sharded, multi-core corpus pass be recombined without loss.
+
+        Raises:
+            ValueError: if ``other`` has a different ``m_bits`` or ``k_hashes``
+                (OR-merge is only exact for matched parameters).
+        """
+        if not isinstance(other, _BloomFilter):
+            raise ValueError(
+                f'merge_inplace expects a _BloomFilter, got {type(other).__name__}'
+            )
+        if self.m_bits != other.m_bits or self.k_hashes != other.k_hashes:
+            raise ValueError(
+                'Cannot OR-merge Bloom filters with different parameters: '
+                f'self (m={self.m_bits}, k={self.k_hashes}) vs '
+                f'other (m={other.m_bits}, k={other.k_hashes}). '
+                'Both shards must be sized for the same expected_n.'
+            )
+        a, b = self._bits, other._bits
+        for i in range(len(a)):
+            a[i] |= b[i]
+        self.n_added += other.n_added
+        return self
+
 
 # ---------------------------------------------------------------------------
 # SeenSet
@@ -257,6 +287,53 @@ class SeenSet:
             if self.add(smi):
                 added += 1
         return added
+
+    # -- merge --------------------------------------------------------------
+
+    def merge_from(self, other: 'SeenSet') -> 'SeenSet':
+        """Merge ``other`` into this seen-set, in place, and return ``self``.
+
+        Both seen-sets must agree on ``backend``, ``key`` and the standardiser
+        kwargs (``std_kwargs``) -- otherwise their identity keys are not
+        comparable and a merge would silently corrupt membership. For the
+        ``exact`` backend this is a set-union; for the ``bloom`` backend it is
+        an exact OR-merge of the two filters (which requires matched ``m, k``,
+        i.e. both were sized for the same ``expected_n``).
+
+        This is the recombination step for a sharded, multi-core corpus build:
+        run G workers, each over a SUBSET of files but EACH producing a Bloom
+        filter sized for the FULL corpus, then ``merge_from`` the shards.
+
+        Raises:
+            ValueError: on incompatible ``backend`` / ``key`` / ``std_kwargs``,
+                or (bloom) incompatible filter parameters.
+        """
+        if not isinstance(other, SeenSet):
+            raise ValueError(
+                f'merge_from expects a SeenSet, got {type(other).__name__}'
+            )
+        if self.backend != other.backend:
+            raise ValueError(
+                f'Cannot merge SeenSets with different backends: '
+                f'{self.backend!r} vs {other.backend!r}.'
+            )
+        if self.key != other.key:
+            raise ValueError(
+                f'Cannot merge SeenSets with different keys: '
+                f'{self.key!r} vs {other.key!r}.'
+            )
+        if dict(self.std_kwargs) != dict(other.std_kwargs):
+            raise ValueError(
+                f'Cannot merge SeenSets with different std_kwargs: '
+                f'{self.std_kwargs!r} vs {other.std_kwargs!r}. '
+                'Identity keys would not be comparable.'
+            )
+        if self.backend == 'exact':
+            self._exact |= other._exact
+        else:
+            self._bloom.merge_inplace(other._bloom)
+        self.n_skipped += other.n_skipped
+        return self
 
     # -- membership / size --------------------------------------------------
 
