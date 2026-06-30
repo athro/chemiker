@@ -52,13 +52,25 @@ def _split(line: str, delimiter: Optional[str]):
 
 # ---- worker for the parallel validate/properties pass (module-level for pickling) ----
 def _scan_chunk(args):
-    path, start, end, smiles_col, delimiter, validate, prop_names = args
+    path, start, end, smiles_col, delimiter, validate, prop_names, fp_opts = args
     from rdkit import Chem
     from rdkit import RDLogger
     RDLogger.DisableLog('rdApp.*')
     funcs = _prop_funcs() if prop_names else {}
+    # Optional packed-ECFP build in the SAME pass, so rows dropped as invalid stay
+    # aligned with the offset/props arrays (a separate pass would desync them).
+    fp_gen = None
+    fps: List[np.ndarray] = []
+    if fp_opts is not None:
+        from chemiker.representations.packed_fp import _morgan_generator, pack_morgan
+        fp_gen = _morgan_generator(
+            fp_opts['radius'], fp_opts['n_bits'], fp_opts['chirality'],
+        )
     offsets: List[int] = []
     props: List[List[float]] = []
+    # When FPs are requested we must parse every molecule even if --validate is off,
+    # so an invalid molecule still drops its row (keeping FP rows aligned).
+    parse = validate or bool(prop_names) or fp_opts is not None
     with open(path, 'rb') as f:
         f.seek(start)
         if start != 0:
@@ -74,14 +86,19 @@ def _scan_chunk(args):
             if len(parts) <= smiles_col:
                 continue
             smi = parts[smiles_col]
-            if validate or prop_names:
+            if parse:
                 mol = Chem.MolFromSmiles(smi)
                 if mol is None:
                     continue                  # drop invalid
                 if prop_names:
                     props.append([float(funcs[p](mol)) for p in prop_names])
+                if fp_opts is not None:
+                    from chemiker.representations.packed_fp import pack_morgan
+                    fps.append(pack_morgan(
+                        mol, generator=fp_gen, n_bits=fp_opts['n_bits'],
+                    ))
             offsets.append(off)
-    return offsets, props
+    return offsets, props, fps
 
 
 @dataclass
@@ -117,13 +134,18 @@ class SmilesIndex:
     @classmethod
     def build(cls, smi_path, smiles_col=0, id_col=1, delimiter=None,
               validate=False, properties: Optional[List[str]] = None,
-              workers: Optional[int] = None) -> 'SmilesIndex':
+              workers: Optional[int] = None,
+              fingerprints: bool = False, fp_radius: int = 2, fp_n_bits: int = 2048,
+              fp_features: bool = False, fp_chirality: bool = False) -> 'SmilesIndex':
         smi_path = str(smi_path)
         idx_npy, meta_json, props_npy = cls.paths(smi_path)
         st = os.stat(smi_path)
         prop_names = list(properties) if properties else []
+        fp_opts = ({'radius': fp_radius, 'n_bits': fp_n_bits,
+                    'features': fp_features, 'chirality': fp_chirality}
+                   if fingerprints else None)
 
-        if not validate and not prop_names:
+        if not validate and not prop_names and not fingerprints:
             # Fast path: pure offset scan, single pass (no parsing). Use a compact
             # array('q') (8 bytes/entry) rather than a Python list so the index
             # scales to billions of lines without exhausting RAM.
@@ -138,23 +160,27 @@ class SmilesIndex:
                     offs.append(off)
             offsets = np.frombuffer(offs, dtype=np.int64).copy()
             props_arr = None
+            fps_arr = None
         else:
-            # Parallel validate/properties pass over byte chunks.
+            # Parallel validate/properties/fingerprints pass over byte chunks.
             import multiprocessing as mp
             workers = workers or max(1, (os.cpu_count() or 2) - 1)
             size = st.st_size
             bounds = [(i * size // workers, (i + 1) * size // workers) for i in range(workers)]
-            tasks = [(smi_path, s, e, smiles_col, delimiter, validate, prop_names) for s, e in bounds]
+            tasks = [(smi_path, s, e, smiles_col, delimiter, validate, prop_names, fp_opts)
+                     for s, e in bounds]
             logger.info(f'Indexing {smi_path} (validate={validate}, props={prop_names}, '
-                        f'workers={workers}) ...')
+                        f'fingerprints={fingerprints}, workers={workers}) ...')
             with mp.Pool(workers) as pool:
                 results = pool.map(_scan_chunk, tasks)
-            offs, prps = [], []
-            for o, p in results:               # chunks already in ascending byte order
+            offs, prps, fps = [], [], []
+            for o, p, fp in results:           # chunks already in ascending byte order
                 offs.extend(o)
                 prps.extend(p)
+                fps.extend(fp)
             offsets = np.asarray(offs, dtype=np.int64)
             props_arr = np.asarray(prps, dtype=np.float32) if prop_names else None
+            fps_arr = np.asarray(fps, dtype=np.uint8) if fingerprints and fps else None
 
         meta = IndexMeta(path=smi_path, size=st.st_size, mtime_ns=st.st_mtime_ns,
                          n=int(len(offsets)), smiles_col=smiles_col, id_col=id_col,
@@ -162,6 +188,12 @@ class SmilesIndex:
         np.save(idx_npy, offsets)
         if props_arr is not None:
             np.save(props_npy, props_arr)
+        if fps_arr is not None:
+            from chemiker.representations.packed_fp import save_packed_fps
+            save_packed_fps(smi_path, fps_arr, radius=fp_radius, n_bits=fp_n_bits,
+                            use_features=fp_features, use_chirality=fp_chirality)
+            logger.info(f'Packed ECFP cache: {fps_arr.shape[0]:,} x {fps_arr.shape[1]} bytes/mol '
+                        f'-> {Path(smi_path).name}.fp.npy')
         meta_json.write_text(json.dumps(asdict(meta)))
         logger.info(f'Indexed {meta.n:,} molecules -> {idx_npy.name}')
         return cls(smi_path, offsets, meta, props_arr)
