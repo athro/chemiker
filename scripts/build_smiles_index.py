@@ -10,6 +10,13 @@ Examples:
     # validate (drop invalid) and precompute properties for sample-time filtering
     python scripts/build_smiles_index.py data/downloads/zinc20/zinc20.smi \
         --validate --properties molecular_weight logp hba hbd tpsa num_rings --workers 8
+
+    # MULTI-FILE: consolidate a whole ZINC 2D tree into one corpus + aligned
+    # offsets + packed-ECFP + typed metadata sidecar (extra columns kept BY NAME)
+    python scripts/build_smiles_index.py /data/chemiker/data/zinc/files.docking.org/2D \
+        --out data/zinc/zinc2d.smi --glob '**/*.txt' --has-header \
+        --smiles-col smiles --id-col zinc_id --fingerprints \
+        --meta-cols inchikey mwt logp reactive purchasable tranche_name features
 """
 
 import argparse
@@ -18,12 +25,41 @@ import time
 from chemiker.data.smiles_index import SmilesIndex
 
 
+def _col_arg(v):
+    """A column spec is an int index if it parses as int, else a header name."""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return v
+
+
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('file', help='Path to the .smi corpus')
-    p.add_argument('--smiles-col', type=int, default=0)
-    p.add_argument('--id-col', type=int, default=1)
+    p.add_argument('file', help='Path to a .smi corpus, OR a directory / glob of '
+                                 '.txt/.smi tranche files (multi-file mode).')
+    p.add_argument('--out', default=None,
+                   help='Consolidated output .smi path (multi-file mode). If the '
+                        'input is a dir/glob and --out is omitted it defaults to '
+                        '<dir>/consolidated.smi.')
+    p.add_argument('--smiles-col', type=_col_arg, default=0,
+                   help='SMILES column: int index (single-file) or header NAME '
+                        '(multi-file --has-header). Default 0 / "smiles".')
+    p.add_argument('--id-col', type=_col_arg, default=1,
+                   help='ID column: int index or header NAME. Default 1 / "zinc_id".')
+    p.add_argument('--glob', default='**/*.txt',
+                   help='Glob for a directory source (default **/*.txt so header-'
+                        'carrying .smi are not double-ingested).')
+    p.add_argument('--has-header', action='store_true',
+                   help='Skip the first line of each file and key --meta-cols / '
+                        '--smiles-col / --id-col by header NAME (ZINC = yes).')
+    p.add_argument('--delimiter', default=None,
+                   help="Field delimiter. Default: auto (TAB for .txt, whitespace "
+                        "for .smi). Use e.g. $'\\t' to force TAB.")
+    p.add_argument('--meta-cols', nargs='*', default=None,
+                   help='Extra columns (NAMES with --has-header, else indices) to '
+                        'keep in an aligned typed metadata sidecar. ZINC: '
+                        'inchikey mwt logp reactive purchasable tranche_name features')
     p.add_argument('--validate', action='store_true', help='RDKit validity pass (drop invalid)')
     p.add_argument('--properties', nargs='*', default=None,
                    help='Properties to precompute (molecular_weight logp hbd hba tpsa num_rings)')
@@ -40,8 +76,50 @@ def parse_args():
     return p.parse_args()
 
 
+def _is_multifile(args) -> bool:
+    """Route to multi-file consolidation when the input is a dir / glob, or any
+    multi-file-only flag is set. A single existing file with no multi-file flags
+    keeps the byte-identical single-file path."""
+    import os
+    if args.out or args.meta_cols is not None or args.has_header:
+        return True
+    if os.path.isdir(args.file):
+        return True
+    if not os.path.exists(args.file) and any(c in args.file for c in '*?['):
+        return True
+    return False
+
+
 def main():
     args = parse_args()
+
+    if _is_multifile(args):
+        import os
+        out = args.out
+        if out is None:
+            base = args.file if os.path.isdir(args.file) else os.path.dirname(args.file) or '.'
+            out = os.path.join(base, 'consolidated.smi')
+        t = time.time()
+        idx = SmilesIndex.build_multi(
+            args.file, out, glob=args.glob, smiles_col=args.smiles_col,
+            id_col=args.id_col, delimiter=args.delimiter, has_header=args.has_header,
+            meta_cols=args.meta_cols, fingerprints=args.fingerprints,
+            fp_radius=args.fp_radius, fp_n_bits=args.fp_nbits,
+            fp_chirality=args.fp_chirality,
+        )
+        dt = time.time() - t
+        rate = len(idx) / dt if dt else 0
+        print(f'Consolidated {idx.meta.n_files} file(s) -> {out}')
+        print(f'Indexed {len(idx):,} molecules in {dt:.1f}s ({rate:,.0f}/s)')
+        if idx.meta.meta_cols:
+            print(f'Metadata columns: {idx.meta.meta_cols}')
+        if args.fingerprints:
+            from chemiker.representations.packed_fp import fp_paths
+            fp_npy, _ = fp_paths(out)
+            print(f'Packed ECFP cache: {fp_npy.name}')
+        return
+
+    # ---- single-file path (unchanged / byte-identical) ----
     if (not args.force and SmilesIndex.is_fresh(args.file)
             and not (args.validate or args.properties or args.fingerprints)):
         print('Fresh index already exists (use --force to rebuild).')

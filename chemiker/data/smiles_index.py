@@ -20,7 +20,7 @@ Sidecars (next to <corpus>.smi):
 import json
 import os
 import re
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field, fields as _dc_fields
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -112,6 +112,14 @@ class IndexMeta:
     delimiter: Optional[str]
     validated: bool
     prop_names: List[str]
+    # ---- multi-file / metadata evolution (all defaulted; correction #4) ----
+    # Every NEW field MUST have a default so OLD .idx.json files still hydrate,
+    # and SmilesIndex.load FILTERS unknown keys so old code tolerates new ones.
+    meta_cols: List[str] = field(default_factory=list)
+    has_header: bool = False
+    source_glob: Optional[str] = None
+    n_files: int = 1
+    source_files: Optional[List[str]] = None   # manifest: [{path,size,mtime_ns}]
 
 
 class SmilesIndex:
@@ -198,11 +206,67 @@ class SmilesIndex:
         logger.info(f'Indexed {meta.n:,} molecules -> {idx_npy.name}')
         return cls(smi_path, offsets, meta, props_arr)
 
+    # ---- build from many files (dir/glob/file-list) ----
+    @classmethod
+    def build_multi(cls, source, out_smi, *, glob: Optional[str] = None,
+                    file_list=None, smiles_col='smiles', id_col='zinc_id',
+                    delimiter: Optional[str] = None, has_header: bool = False,
+                    meta_cols=None,
+                    fingerprints: bool = False, fp_radius: int = 2,
+                    fp_n_bits: int = 2048, fp_features: bool = False,
+                    fp_chirality: bool = False) -> 'SmilesIndex':
+        """Consolidate a dir / glob / file-list into ONE ``out_smi`` + aligned
+        sidecars (offsets, optional packed-FP, optional typed metadata columns).
+
+        Serial single-writer streaming pass (see ``chemiker.data.multifile``):
+        every accepted row appends its ``.smi`` line, offset, FP row and meta row
+        together; invalid rows drop from all four atomically.
+        """
+        from chemiker.data.multifile import (
+            DEFAULT_GLOB, consolidate, resolve_sources,
+        )
+        glob = glob or DEFAULT_GLOB
+        paths = resolve_sources(source, glob=glob, file_list=file_list)
+        out_smi = str(out_smi)
+        idx_npy, meta_json, _ = cls.paths(out_smi)
+
+        result = consolidate(
+            paths, out_smi, smiles_col=smiles_col, id_col=id_col,
+            delimiter=delimiter, has_header=has_header, meta_cols=meta_cols,
+            fingerprints=fingerprints, fp_radius=fp_radius, fp_n_bits=fp_n_bits,
+            fp_features=fp_features, fp_chirality=fp_chirality,
+        )
+        offsets = result['offsets']
+        # The consolidated .smi is always TAB-delimited (``SMILES\tID``), so the
+        # loader parses it with delimiter='\t' regardless of the input delimiter.
+        st = os.stat(out_smi)
+        meta = IndexMeta(
+            path=out_smi, size=st.st_size, mtime_ns=st.st_mtime_ns,
+            n=int(len(offsets)), smiles_col=0, id_col=1, delimiter='\t',
+            validated=True, prop_names=[],
+            meta_cols=list(result['meta_cols']), has_header=has_header,
+            source_glob=glob, n_files=len(paths),
+            source_files=result['manifest'],
+        )
+        np.save(idx_npy, offsets)
+        if result['fp'] is not None:
+            from chemiker.representations.packed_fp import save_packed_fps
+            save_packed_fps(out_smi, result['fp'], radius=fp_radius, n_bits=fp_n_bits,
+                            use_features=fp_features, use_chirality=fp_chirality)
+        meta_json.write_text(json.dumps(asdict(meta)))
+        logger.info(f'Consolidated index: {meta.n:,} molecules from {len(paths)} '
+                    f'file(s) -> {idx_npy.name}')
+        return cls(out_smi, offsets, meta, None)
+
     # ---- load ----
     @classmethod
     def load(cls, smi_path) -> 'SmilesIndex':
         idx_npy, meta_json, props_npy = cls.paths(smi_path)
-        meta = IndexMeta(**json.loads(meta_json.read_text()))
+        raw = json.loads(meta_json.read_text())
+        # Filter unknown json keys (correction #4) so OLD indices (missing the new
+        # multi-file fields) AND indices written by NEWER code both hydrate.
+        known = {f.name for f in _dc_fields(IndexMeta)}
+        meta = IndexMeta(**{k: v for k, v in raw.items() if k in known})
         offsets = np.load(idx_npy, mmap_mode='r')
         props = np.load(props_npy, mmap_mode='r') if props_npy.exists() and meta.prop_names else None
         return cls(smi_path, offsets, meta, props)
