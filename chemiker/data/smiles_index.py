@@ -214,13 +214,18 @@ class SmilesIndex:
                     meta_cols=None,
                     fingerprints: bool = False, fp_radius: int = 2,
                     fp_n_bits: int = 2048, fp_features: bool = False,
-                    fp_chirality: bool = False) -> 'SmilesIndex':
+                    fp_chirality: bool = False,
+                    gzip_after: bool = False) -> 'SmilesIndex':
         """Consolidate a dir / glob / file-list into ONE ``out_smi`` + aligned
         sidecars (offsets, optional packed-FP, optional typed metadata columns).
 
         Serial single-writer streaming pass (see ``chemiker.data.multifile``):
         every accepted row appends its ``.smi`` line, offset, FP row and meta row
         together; invalid rows drop from all four atomically.
+
+        ``gzip_after`` (opt-in) gzips each SOURCE file after it is read, in the
+        background, to reclaim disk -- this MODIFIES the inputs (``X.txt`` ->
+        ``X.txt.gz``).
         """
         from chemiker.data.multifile import (
             DEFAULT_GLOB, consolidate, resolve_sources,
@@ -235,6 +240,7 @@ class SmilesIndex:
             delimiter=delimiter, has_header=has_header, meta_cols=meta_cols,
             fingerprints=fingerprints, fp_radius=fp_radius, fp_n_bits=fp_n_bits,
             fp_features=fp_features, fp_chirality=fp_chirality,
+            gzip_after=gzip_after,
         )
         offsets = result['offsets']
         # The consolidated .smi is always TAB-delimited (``SMILES\tID``), so the

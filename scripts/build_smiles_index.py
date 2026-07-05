@@ -20,9 +20,33 @@ Examples:
 """
 
 import argparse
+import textwrap
 import time
 
 from chemiker.data.smiles_index import SmilesIndex
+
+EPILOG = textwrap.dedent("""\
+    Multi-file (ZINC) example
+    -------------------------
+    Consolidate a whole ZINC 2D tranche tree (.txt AND/OR .txt.gz -- both are
+    matched, and each source is read transparently) into ONE corpus with aligned
+    offsets + packed-ECFP + a typed metadata sidecar, gzipping each source file
+    after it is read to reclaim disk:
+
+        python scripts/build_smiles_index.py data/zinc/files.docking.org/2D \\
+            --glob '**/*.txt' --has-header \\
+            --meta-cols inchikey mwt logp reactive purchasable tranche_name features \\
+            --fingerprints --gzip-after --out data/zinc/zinc_all.smi
+
+    Outputs (all aligned, same row order):
+        data/zinc/zinc_all.smi        consolidated SMILES<TAB>zinc_id corpus
+        data/zinc/zinc_all.idx.npy    byte-offset index (O(1) uniform sampling)
+        data/zinc/zinc_all.fp.npy     packed-bit ECFP4 cache (--fingerprints)
+        data/zinc/zinc_all.meta.*     typed metadata columns (--meta-cols)
+
+    NOTE: --gzip-after MODIFIES the source files (replaces X.txt with X.txt.gz).
+    It is opt-in for exactly that reason; omit it to leave the inputs untouched.
+""")
 
 
 def _col_arg(v):
@@ -34,32 +58,47 @@ def _col_arg(v):
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description=__doc__,
+    p = argparse.ArgumentParser(description=__doc__, epilog=EPILOG,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('file', help='Path to a .smi corpus, OR a directory / glob of '
                                  '.txt/.smi tranche files (multi-file mode).')
     p.add_argument('--out', default=None,
-                   help='Consolidated output .smi path (multi-file mode). If the '
-                        'input is a dir/glob and --out is omitted it defaults to '
-                        '<dir>/consolidated.smi.')
+                   help='Consolidated output .smi path (multi-file mode); the '
+                        'aligned sidecars (.idx.npy / .fp.npy / .meta.*) are '
+                        'written alongside it. If the input is a dir/glob and '
+                        '--out is omitted it defaults to <dir>/consolidated.smi.')
     p.add_argument('--smiles-col', type=_col_arg, default=0,
                    help='SMILES column: int index (single-file) or header NAME '
                         '(multi-file --has-header). Default 0 / "smiles".')
     p.add_argument('--id-col', type=_col_arg, default=1,
                    help='ID column: int index or header NAME. Default 1 / "zinc_id".')
     p.add_argument('--glob', default='**/*.txt',
-                   help='Glob for a directory source (default **/*.txt so header-'
-                        'carrying .smi are not double-ingested).')
+                   help="Glob for a directory source (default '**/*.txt'). BOTH the "
+                        "plain and gzipped forms are matched -- '**/*.txt' also "
+                        "picks up '**/*.txt.gz' -- and each source is read "
+                        "transparently. If a plain X.txt and X.txt.gz both exist, "
+                        "the plain one is used (the .gz is skipped with a warning). "
+                        "The default deliberately avoids .smi so header-carrying "
+                        ".smi are not double-ingested.")
     p.add_argument('--has-header', action='store_true',
                    help='Skip the first line of each file and key --meta-cols / '
-                        '--smiles-col / --id-col by header NAME (ZINC = yes).')
+                        '--smiles-col / --id-col by header NAME (ZINC = yes). '
+                        'Header names are matched per-file, so column reordering '
+                        'across tranches is tolerated.')
     p.add_argument('--delimiter', default=None,
                    help="Field delimiter. Default: auto (TAB for .txt, whitespace "
                         "for .smi). Use e.g. $'\\t' to force TAB.")
     p.add_argument('--meta-cols', nargs='*', default=None,
                    help='Extra columns (NAMES with --has-header, else indices) to '
-                        'keep in an aligned typed metadata sidecar. ZINC: '
+                        'keep in an aligned, typed, memmap-able metadata sidecar '
+                        '(.meta.*), row-aligned to the index. ZINC example: '
                         'inchikey mwt logp reactive purchasable tranche_name features')
+    p.add_argument('--gzip-after', action='store_true',
+                   help='(multi-file, opt-in) After each SOURCE file is read, gzip '
+                        'it in the BACKGROUND (non-blocking, throttled to a few '
+                        'concurrent) to reclaim disk mid-run. WARNING: this '
+                        'MODIFIES the inputs -- it replaces X.txt with X.txt.gz '
+                        '(gzip -f). Files already .gz are skipped. Off by default.')
     p.add_argument('--validate', action='store_true', help='RDKit validity pass (drop invalid)')
     p.add_argument('--properties', nargs='*', default=None,
                    help='Properties to precompute (molecular_weight logp hbd hba tpsa num_rings)')
@@ -105,7 +144,7 @@ def main():
             id_col=args.id_col, delimiter=args.delimiter, has_header=args.has_header,
             meta_cols=args.meta_cols, fingerprints=args.fingerprints,
             fp_radius=args.fp_radius, fp_n_bits=args.fp_nbits,
-            fp_chirality=args.fp_chirality,
+            fp_chirality=args.fp_chirality, gzip_after=args.gzip_after,
         )
         dt = time.time() - t
         rate = len(idx) / dt if dt else 0

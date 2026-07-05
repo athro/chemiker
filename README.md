@@ -33,6 +33,16 @@ Requires Python ≥3.10 and RDKit. Developed on Python 3.14 (Apple MPS).
 # (optional) build a byte-offset index for fast uniform sampling of a huge corpus
 python scripts/build_smiles_index.py <corpus>.smi --smiles-col 0 --id-col 1
 
+# MULTI-FILE: build one corpus (+index +ECFP cache +metadata) from many ZINC
+# tranche files (.txt or .txt.gz -- both matched, read transparently), gzipping
+# each source after reading to reclaim disk (--gzip-after MODIFIES the inputs):
+python scripts/build_smiles_index.py data/zinc/files.docking.org/2D \
+    --glob '**/*.txt' --has-header \
+    --meta-cols inchikey mwt logp reactive purchasable tranche_name features \
+    --fingerprints --gzip-after --out data/zinc/zinc_all.smi
+# Outputs (all row-aligned): consolidated zinc_all.smi + zinc_all.idx.npy offset
+# index + zinc_all.fp.npy packed-ECFP cache + zinc_all.meta.* typed metadata.
+
 # Stage 1: pretrain a generic base (streaming, indexed sampling, UNFILTERED)
 python scripts/train_pubchem_streaming.py --file <corpus>.smi --no-validate --keep-charges \
     --sample-mode indexed --device mps --output checkpoints/base_generic.pt

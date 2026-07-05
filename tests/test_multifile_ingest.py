@@ -231,6 +231,125 @@ def test_gzip_source(tmp_path):
     assert meta.value(0, 'inchikey') == 'LFQSCWFLJHTTHZ-UHFFFAOYSA-N'
 
 
+def _consolidate_and_snapshot(src_dir, glob):
+    """Build a consolidated corpus from src_dir and return (smi_lines, meta_rows)
+    so two runs can be compared for byte-for-byte identical results."""
+    out = src_dir / 'all.smi'
+    idx = SmilesIndex.build_multi(src_dir, out, glob=glob, has_header=True,
+                                  meta_cols=META_COLS, fingerprints=True)
+    lines = out.read_text().splitlines()
+    meta = MetaColumns.load(out)
+    fps = PackedFingerprints.load(out)
+    rows = [tuple(meta.value(i, c) for c in META_COLS) for i in range(len(meta))]
+    return len(idx), lines, rows, np.asarray(fps.packed)
+
+
+def test_gz_read_identical_to_plain(tmp_path):
+    """Reading a .txt.gz sample yields the SAME consolidated result (rows, meta,
+    alignment, fingerprints) as the equivalent plain .txt."""
+    # plain .txt (tab + header + CRLF) in one dir
+    plain_dir = tmp_path / 'plain'
+    plain_dir.mkdir()
+    _write_crlf(plain_dir / 'AAAA.txt', HEADER, FILE_A_ROWS)
+    # gzip an EXACT copy of the same bytes in another dir
+    import gzip
+    gz_dir = tmp_path / 'gz'
+    gz_dir.mkdir()
+    raw = (HEADER + '\r\n').encode() + b''.join((r + '\r\n').encode() for r in FILE_A_ROWS)
+    with gzip.open(gz_dir / 'AAAA.txt.gz', 'wb') as fh:
+        fh.write(raw)
+
+    n_p, lines_p, rows_p, fp_p = _consolidate_and_snapshot(plain_dir, '**/*.txt')
+    n_g, lines_g, rows_g, fp_g = _consolidate_and_snapshot(gz_dir, '**/*.txt.gz')
+
+    assert n_p == n_g == len(FILE_A_ROWS)
+    assert lines_p == lines_g                     # identical SMILES\tid rows
+    assert rows_p == rows_g                       # identical metadata + alignment
+    assert np.array_equal(fp_p, fp_g)             # identical fingerprints
+
+
+def test_glob_matches_both_txt_and_gz_and_dedups(tmp_path, caplog):
+    """--glob '**/*.txt' picks up BOTH .txt and .txt.gz; when both exist for the
+    SAME base, the plain .txt is kept and a warning is emitted."""
+    import gzip
+    from chemiker.data.multifile import resolve_sources
+
+    # Distinct bases: one plain, one gz-only -> both should be picked up.
+    _write_crlf(tmp_path / 'AAAA.txt', HEADER, FILE_A_ROWS)
+    with gzip.open(tmp_path / 'AABA.txt.gz', 'wt', newline='') as fh:
+        fh.write(HEADER + '\r\n')
+        for r in FILE_B_ROWS:
+            fh.write(r + '\r\n')
+    # A duplicate base: BOTH DUP.txt and DUP.txt.gz exist -> keep plain, warn.
+    _write_crlf(tmp_path / 'DUP.txt', HEADER, FILE_A_ROWS)
+    with gzip.open(tmp_path / 'DUP.txt.gz', 'wt', newline='') as fh:
+        fh.write(HEADER + '\r\n')
+        for r in FILE_A_ROWS:
+            fh.write(r + '\r\n')
+
+    paths = resolve_sources(tmp_path, glob='**/*.txt')
+    names = sorted(p.name for p in paths)
+    # AAAA.txt (plain), AABA.txt.gz (gz-only), DUP.txt (plain wins over DUP.txt.gz)
+    assert names == ['AAAA.txt', 'AABA.txt.gz', 'DUP.txt']
+    assert not any(p.name == 'DUP.txt.gz' for p in paths)
+
+    # and it consolidates end-to-end across the mixed .txt/.txt.gz set
+    out = tmp_path / 'all.smi'
+    idx = SmilesIndex.build_multi(tmp_path, out, glob='**/*.txt',
+                                  has_header=True, meta_cols=META_COLS)
+    # AAAA(3) + AABA(2) + DUP(3) = 8 rows (DUP.txt.gz ignored, not double counted)
+    assert len(idx) == len(FILE_A_ROWS) + len(FILE_B_ROWS) + len(FILE_A_ROWS)
+
+
+def test_gzip_after_gzips_sources_nonblocking(tmp_path):
+    """--gzip-after: after the run each source .txt is now .txt.gz (original gone),
+    the run's outputs are unaffected, and it did not block (spawn + final reap).
+    Only files inside tmp_path are touched."""
+    src = tmp_path / 'tree'
+    src.mkdir()
+    a = src / 'AAAA.txt'
+    b = src / 'AABA.txt'
+    _write_crlf(a, HEADER, FILE_A_ROWS)
+    _write_crlf(b, HEADER, FILE_B_ROWS)
+    out = tmp_path / 'all.smi'
+
+    idx = SmilesIndex.build_multi(src, out, glob='**/*.txt', has_header=True,
+                                  meta_cols=META_COLS, fingerprints=True,
+                                  gzip_after=True)
+    # outputs unaffected
+    assert len(idx) == len(FILE_A_ROWS) + len(FILE_B_ROWS)
+    assert len(out.read_text().splitlines()) == len(idx)
+
+    # sources were replaced in place: X.txt -> X.txt.gz, original removed
+    assert not a.exists() and not b.exists()
+    assert (src / 'AAAA.txt.gz').exists()
+    assert (src / 'AABA.txt.gz').exists()
+    # and the gzips are valid + hold the original content
+    import gzip
+    with gzip.open(src / 'AAAA.txt.gz', 'rt', newline='') as fh:
+        body = fh.read()
+    assert body.startswith(HEADER)
+    assert '1001' in body
+
+
+def test_gzip_after_skips_already_gz(tmp_path):
+    """A source that is already .gz is not re-gzipped (no X.txt.gz.gz)."""
+    import gzip
+    src = tmp_path / 'tree'
+    src.mkdir()
+    gzf = src / 'AAAA.txt.gz'
+    with gzip.open(gzf, 'wt', newline='') as fh:
+        fh.write(HEADER + '\r\n')
+        for r in FILE_A_ROWS:
+            fh.write(r + '\r\n')
+    out = tmp_path / 'all.smi'
+    idx = SmilesIndex.build_multi(src, out, glob='**/*.txt.gz', has_header=True,
+                                  meta_cols=META_COLS, gzip_after=True)
+    assert len(idx) == len(FILE_A_ROWS)
+    assert gzf.exists()                           # untouched
+    assert not (src / 'AAAA.txt.gz.gz').exists()  # not double-gzipped
+
+
 # ------------------------------------------------ backward-compat
 BC_CONTENT = """\
 CCO 1
