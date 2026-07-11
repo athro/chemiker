@@ -93,9 +93,15 @@ class DiffusionGenerator(BaseGenerator):
     def __init__(self, config: ModelConfig, tokenizer: BaseTokenizer):
         super().__init__(config, tokenizer)
 
+        # Dedicated absorbing <MASK> token (additive; appended to the vocab so
+        # existing special / molecule ids stay byte-identical). This replaces
+        # the previous "UNK as mask" hack, which conflated the absorbing state
+        # with a real (unknown-token) vocabulary entry.
+        self.mask_token_id = tokenizer.vocabulary.add_mask_token()
+        # vocab_size is read AFTER adding <MASK> so the denoiser can embed /
+        # predict it.
         vocab_size = tokenizer.vocab_size
         self.noise_schedule = DiscreteNoiseSchedule(num_steps=config.num_diffusion_steps)
-        self.mask_token_id = tokenizer.vocabulary.unk_id  # Use UNK as mask token
 
         self.denoiser = DenoisingTransformer(
             vocab_size=vocab_size,
@@ -111,37 +117,76 @@ class DiffusionGenerator(BaseGenerator):
             f'vocab={vocab_size}, steps={config.num_diffusion_steps}'
         )
 
-    def _forward_process(self, input_ids: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        """Corrupt tokens by randomly replacing them with the mask token."""
-        alpha_cumprod = self.noise_schedule.get_alpha_cumprod(t)  # (B,)
-        # Probability of keeping each token
-        keep_prob = alpha_cumprod.unsqueeze(1).expand_as(input_ids)
-        mask = torch.bernoulli(keep_prob).bool()
+    def _forward_process(
+        self, input_ids: torch.Tensor, mask_ratio: torch.Tensor
+    ) -> torch.Tensor:
+        """
+        Absorbing-state corruption: replace each token with ``<MASK>`` with
+        per-example probability ``mask_ratio`` (t), independently per position.
+
+        Args:
+            input_ids: (B, T) clean token ids.
+            mask_ratio: (B,) per-example mask probability t in (0, 1].
+
+        Returns:
+            (noised_ids, mask) where ``mask`` is a (B, T) bool tensor that is
+            True at the masked positions.
+        """
+        p_mask = mask_ratio.unsqueeze(1).expand_as(input_ids)
+        mask = torch.bernoulli(p_mask).bool()
         noised = input_ids.clone()
-        noised[~mask] = self.mask_token_id
-        return noised
+        noised[mask] = self.mask_token_id
+        return noised, mask
 
     def forward(self, batch: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+        # MDLM (masked/absorbing discrete diffusion) training objective.
+        # The reconstruction TARGET is input_ids (NOT the AR teacher-forcing
+        # `labels` the dataset emits) — diffusion denoises the sequence in place.
         input_ids = batch['input_ids']
         attention_mask = batch.get('attention_mask')
-        B = input_ids.shape[0]
+        B, T = input_ids.shape
         device = input_ids.device
 
-        # Sample random timesteps
-        t = torch.randint(0, self.noise_schedule.num_steps, (B,), device=device)
+        # Continuous per-example mask ratio t ~ U(0, 1], clamped away from 0.
+        t_frac = torch.rand(B, device=device).clamp_min(1.0 / self.noise_schedule.num_steps)
+        # Integer timestep index for the denoiser's timestep embedding.
+        t_idx = (t_frac * (self.noise_schedule.num_steps - 1)).long()
 
-        # Forward process: corrupt tokens
-        noised_ids = self._forward_process(input_ids, t)
+        # Forward process: absorbing-mask corruption at ratio t.
+        noised_ids, mask = self._forward_process(input_ids, t_frac)
 
-        # Predict clean tokens
-        logits = self.denoiser(noised_ids, t, attention_mask)
+        # Never supervise / never mask padding positions.
+        pad_id = self.tokenizer.vocabulary.pad_id
+        if attention_mask is not None:
+            valid = attention_mask.bool()
+        else:
+            valid = input_ids != pad_id
+        # Keep padding intact in the denoiser input, and exclude it from the loss.
+        pad_masked = mask & (~valid)
+        if pad_masked.any():
+            noised_ids[pad_masked] = input_ids[pad_masked]
+        mask = mask & valid
 
-        # Loss: predict original tokens where they were masked
-        loss = F.cross_entropy(
+        # Predict clean tokens from the noised sequence + timestep.
+        logits = self.denoiser(noised_ids, t_idx, attention_mask)
+
+        # MDLM loss: cross-entropy on MASKED positions ONLY, weighted by 1/t.
+        # Per-token CE, then per-example mean over that example's masked
+        # positions, scaled by 1/t, then averaged over the batch.
+        ce = F.cross_entropy(
             logits.view(-1, logits.size(-1)),
             input_ids.view(-1),
-            ignore_index=self.tokenizer.vocabulary.pad_id,
-        )
+            reduction='none',
+        ).view(B, T)
+        ce = ce * mask.float()
+        masked_per_ex = mask.float().sum(dim=1)                 # (B,)
+        # Mean CE over masked tokens for each example (guard empty masks).
+        ce_per_ex = ce.sum(dim=1) / masked_per_ex.clamp_min(1.0)
+        weight = 1.0 / t_frac                                   # 1/t weighting
+        # Zero-out examples that happened to get no masked (valid) token.
+        has_mask = (masked_per_ex > 0).float()
+        denom = (weight * has_mask).sum().clamp_min(1e-8)
+        loss = (weight * has_mask * ce_per_ex).sum() / denom
 
         return {'loss': loss, 'logits': logits}
 

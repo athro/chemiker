@@ -27,7 +27,7 @@ from rdkit import RDLogger
 from chemiker.config import load_rl_config, load_config, JaqpotConfig, GenerationConfig
 from chemiker.tokenizers import get_tokenizer
 from chemiker.tokenizers.base import Vocabulary
-from chemiker.models.transformer import TransformerGenerator
+from chemiker.models import load_generator
 from chemiker.rl.builders import (build_reward_function, add_fingerprint_args,
                                   apply_fingerprint_overrides, describe_fingerprint)
 
@@ -66,7 +66,7 @@ def main():
     vpath = args.vocab or str(Path(args.checkpoint).with_suffix('.vocab.json'))
     if Path(vpath).exists():
         tok.vocabulary = Vocabulary.load(vpath)
-    model = TransformerGenerator.load(args.checkpoint, tok).to(device)
+    model = load_generator(args.checkpoint, tok).to(device)
 
     rl_cfg = load_rl_config(args.objectives)
     apply_fingerprint_overrides(rl_cfg, args)

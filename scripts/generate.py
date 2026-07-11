@@ -16,7 +16,7 @@ import torch
 
 from chemiker.tokenizers import get_tokenizer
 from chemiker.tokenizers.base import Vocabulary
-from chemiker.models.transformer import TransformerGenerator
+from chemiker.models import load_generator
 from chemiker.config import GenerationConfig
 from chemiker.evaluation.metrics import validity_score, uniqueness_score
 
@@ -47,7 +47,7 @@ def main():
         tokenizer.vocabulary = Vocabulary.load(vocab_path)
         print(f'Loaded vocab from {vocab_path}')
 
-    model = TransformerGenerator.load(args.checkpoint, tokenizer)
+    model = load_generator(args.checkpoint, tokenizer)
     model = model.to(torch.device(args.device))
     print(f'Loaded model: {model.num_parameters:,} params, '
           f'max_seq_length={model.config.max_seq_length}')

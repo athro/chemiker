@@ -28,6 +28,12 @@ class Vocabulary:
     START_TOKEN = '<START>'
     END_TOKEN = '<END>'
     UNK_TOKEN = '<UNK>'
+    # Dedicated absorbing-state mask token for masked/discrete diffusion.
+    # NOTE: this is *not* prepended with the other specials — it is appended on
+    # demand via ``add_mask_token()`` so that the AR vocabulary and all existing
+    # special / molecule token ids stay byte-identical (PAD=0, START=1, END=2,
+    # UNK=3, ...). Only diffusion models opt in.
+    MASK_TOKEN = '<MASK>'
 
     def __init__(self, tokens: Optional[List[str]] = None):
         """
@@ -56,6 +62,29 @@ class Vocabulary:
     def add_token(self, token: str) -> int:
         """Public method to add a single token. Returns its ID."""
         return self._add(token)
+
+    def add_mask_token(self) -> int:
+        """
+        Add the dedicated ``<MASK>`` absorbing token (idempotent).
+
+        Appended at the current end of the vocabulary, so it never shifts the
+        existing special / molecule ids. Returns the mask id.
+        """
+        return self._add(self.MASK_TOKEN)
+
+    @property
+    def mask_id(self) -> int:
+        """ID of the ``<MASK>`` token. Raises if it was never added."""
+        if self.MASK_TOKEN not in self._token_to_id:
+            raise KeyError(
+                'No <MASK> token in this vocabulary. Call add_mask_token() '
+                '(diffusion models do this at construction).'
+            )
+        return self._token_to_id[self.MASK_TOKEN]
+
+    @property
+    def has_mask_token(self) -> bool:
+        return self.MASK_TOKEN in self._token_to_id
 
     def encode_token(self, token: str) -> int:
         """Map token to ID. Returns UNK ID for unknown tokens."""
