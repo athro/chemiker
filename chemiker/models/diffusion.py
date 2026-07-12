@@ -195,9 +195,39 @@ class DiffusionGenerator(BaseGenerator):
         self,
         num_samples: int,
         generation_config: Optional[GenerationConfig] = None,
+        num_sampling_steps: Optional[int] = None,
         **kwargs,
     ) -> GenerationOutput:
-        """Generate via iterative denoising from fully masked sequences."""
+        """Generate via the MDLM absorbing-state reverse process.
+
+        This is a proper masked-diffusion (MDLM) sampler, consistent with the
+        ``t ~ U(0, 1]`` absorbing-mask training objective in :meth:`forward`:
+
+        * Start from a **fully ``<MASK>``** sequence (t = 1).
+        * March the continuous diffusion time down a schedule
+          ``t = 1 -> 0`` over ``num_sampling_steps`` (``S``) steps. At each step
+          the denoiser predicts the clean-token distribution at every currently
+          masked position; a token is committed there with the MDLM reverse
+          posterior "unmask" probability
+
+              p_unmask = (alpha_s - alpha_t) / (1 - alpha_t)
+
+          where ``alpha`` is the survival (non-mask) probability of the linear
+          absorbing schedule ``alpha(t) = 1 - t``, ``t`` is the current time and
+          ``s < t`` the next (smaller) time. Committed positions sample the
+          predicted token (temperature / top-k / top-p applied); already-unmasked
+          positions are **frozen** (absorbing state is terminal — MDLM never
+          re-masks). This matches how corruption was applied during training
+          (each position independently absorbed to ``<MASK>`` with probability
+          ``t``), so the reverse chain reflects the model, not a decoder hack.
+        * A final cleanup step forces any residual ``<MASK>`` to its argmax
+          prediction, so the output is **guaranteed MASK-free**.
+
+        ``num_sampling_steps`` (a.k.a. the pinned sampler step count for the
+        cost comparison) defaults to ``min(num_diffusion_steps, 128)``; more
+        steps = finer schedule = higher quality but linearly higher sampling
+        cost (diffusion's ~10x cost lever — pin + report it).
+        """
         cfg = generation_config or GenerationConfig()
         device = self.device
         self.eval()
@@ -205,32 +235,91 @@ class DiffusionGenerator(BaseGenerator):
         seq_len = cfg.max_length
         end_id = self.tokenizer.vocabulary.end_id
         pad_id = self.tokenizer.vocabulary.pad_id
+        vocab_size = self.tokenizer.vocab_size
 
-        # Start fully masked
-        x = torch.full((num_samples, seq_len), self.mask_token_id, dtype=torch.long, device=device)
+        S = num_sampling_steps or min(self.noise_schedule.num_steps, 128)
+        S = max(1, int(S))
+
+        # Continuous-time grid t = 1 -> 0 (linear absorbing schedule alpha(t)=1-t).
+        # times[k] is t at step k; times[k+1] = s (the next, smaller time).
+        times = torch.linspace(1.0, 0.0, S + 1, device=device)
+
+        # Start fully masked (t = 1 => alpha = 0 => every position absorbed).
+        x = torch.full(
+            (num_samples, seq_len), self.mask_token_id, dtype=torch.long, device=device
+        )
 
         num_steps = self.noise_schedule.num_steps
-        # Iterative denoising: step from T down to 0
-        for step in reversed(range(0, num_steps, max(1, num_steps // 50))):
-            t = torch.full((num_samples,), step, dtype=torch.long, device=device)
-            logits = self.denoiser(x, t)
 
-            probs = F.softmax(logits / cfg.temperature, dim=-1)
-            predicted = torch.multinomial(probs.view(-1, probs.size(-1)), 1).view(num_samples, seq_len)
+        def _predict(cur_x: torch.Tensor, t_scalar: float) -> torch.Tensor:
+            """Denoiser logits at the given continuous time (masked over <MASK>)."""
+            t_idx = int(round(t_scalar * (num_steps - 1)))
+            t_idx = max(0, min(num_steps - 1, t_idx))
+            t_vec = torch.full((cur_x.size(0),), t_idx, dtype=torch.long, device=device)
+            logits = self.denoiser(cur_x, t_vec)
+            # Never emit the absorbing <MASK> token as a *prediction*.
+            logits[..., self.mask_token_id] = float('-inf')
+            return logits
 
-            # Only update currently masked positions
+        def _sample_tokens(logits: torch.Tensor) -> torch.Tensor:
+            """Temperature / top-k / top-p sampling over the last dim -> (B, T)."""
+            B, T, V = logits.shape
+            flat = logits.reshape(B * T, V)
+            if cfg.temperature and cfg.temperature != 1.0:
+                flat = flat / cfg.temperature
+            if cfg.top_k and cfg.top_k > 0:
+                k = min(cfg.top_k, V)
+                kth = torch.topk(flat, k, dim=-1).values[:, -1:]
+                flat = flat.masked_fill(flat < kth, float('-inf'))
+            if 0 < cfg.top_p < 1.0:
+                sorted_logits, sorted_idx = torch.sort(flat, descending=True, dim=-1)
+                probs = F.softmax(sorted_logits, dim=-1)
+                cumsum = torch.cumsum(probs, dim=-1)
+                remove = (cumsum - probs) >= cfg.top_p
+                sorted_logits = sorted_logits.masked_fill(remove, float('-inf'))
+                flat = sorted_logits.scatter(1, sorted_idx, sorted_logits)
+            probs = F.softmax(flat, dim=-1)
+            # Guard the degenerate all -inf row (can happen with aggressive top-p).
+            bad = ~torch.isfinite(probs).all(dim=-1) | (probs.sum(-1) <= 0)
+            if bad.any():
+                probs[bad] = 1.0 / V
+            return torch.multinomial(probs, 1).view(B, T)
+
+        for k in range(S):
+            t = float(times[k].item())
+            s = float(times[k + 1].item())
+            alpha_t = 1.0 - t
+            alpha_s = 1.0 - s
+
             mask = (x == self.mask_token_id)
-            # Probability of unmasking at this step
-            if step > 0:
-                alpha_t = self.noise_schedule.get_alpha_cumprod(t)
-                alpha_prev = self.noise_schedule.get_alpha_cumprod(t - max(1, num_steps // 50))
-                unmask_prob = (1 - alpha_t) / (1 - alpha_prev + 1e-8)
-                unmask_prob = unmask_prob.clamp(0, 1).unsqueeze(1).expand_as(x)
-                unmask = torch.bernoulli(unmask_prob).bool() & mask
-            else:
-                unmask = mask
+            if not mask.any():
+                break
 
-            x[unmask] = predicted[unmask]
+            logits = _predict(x, t)
+            predicted = _sample_tokens(logits)
+
+            # MDLM reverse-posterior unmask probability for a masked position.
+            denom = max(1.0 - alpha_t, 1e-8)
+            p_unmask = (alpha_s - alpha_t) / denom
+            p_unmask = min(max(p_unmask, 0.0), 1.0)
+
+            if s <= 0.0:
+                # Final step: commit ALL remaining masked positions.
+                commit = mask
+            else:
+                rand = torch.rand_like(x, dtype=torch.float)
+                commit = mask & (rand < p_unmask)
+            x = torch.where(commit, predicted, x)
+
+        # Safety net: force any residual <MASK> to its (temperature-free) argmax,
+        # so the returned sequences are GUARANTEED to contain no <MASK>.
+        residual = (x == self.mask_token_id)
+        if residual.any():
+            logits = _predict(x, 0.0)
+            argmax = logits.argmax(dim=-1)
+            x = torch.where(residual, argmax, x)
+
+        assert not (x == self.mask_token_id).any(), 'residual <MASK> after sampling'
 
         # Decode
         sequences = []

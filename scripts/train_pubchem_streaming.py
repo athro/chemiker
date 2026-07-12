@@ -178,7 +178,27 @@ def parse_args():
                    help='Do not neutralize charges (preserve zwitterions, etc.).')
     p.add_argument('--keep-salts', action='store_true',
                    help='Do not remove salts / keep all fragments.')
-    # model
+    # model / representation (diffusion-vs-AR head-to-head: additive; defaults
+    # keep the SMILES-AR path byte-identical).
+    p.add_argument('--model', default='transformer',
+                   choices=['transformer', 'diffusion'],
+                   help='Generative family: autoregressive transformer (default) '
+                        'or masked-diffusion (MDLM). Dispatched via the model registry.')
+    p.add_argument('--tokenizer', default='smiles', choices=['smiles', 'selfies'],
+                   help='Representation for BOTH training and eval. SELFIES requires a '
+                        'pre-encoded subset via --selfies-corpus (frozen vocab).')
+    p.add_argument('--selfies-corpus', default=None,
+                   help='Path to a FIXED pre-encoded SELFIES corpus '
+                        '(scripts/build_selfies_subset.py). Its frozen '
+                        '<corpus>.vocab.json is LOADED (never rebuilt/lazy-grown). '
+                        'Required when --tokenizer selfies.')
+    p.add_argument('--num-diffusion-steps', type=int, default=1000,
+                   help='(diffusion) number of absorbing-schedule steps for the '
+                        'noise schedule / timestep embedding.')
+    p.add_argument('--num-sampling-steps', type=int, default=None,
+                   help='(diffusion) reverse-process sampler steps at generation '
+                        '(pinned + reported for the cost comparison; default '
+                        'min(num_diffusion_steps, 128)).')
     p.add_argument('--hidden-dim', type=int, default=256)
     p.add_argument('--num-layers', type=int, default=4)
     p.add_argument('--num-heads', type=int, default=8)
@@ -270,7 +290,24 @@ def main():
                 f'{args.chunk_size} mols | epsilon={args.epsilon} | '
                 f'max_rounds={args.max_rounds} | device={device}')
 
-    tokenizer = get_tokenizer('smiles', canonical=True, isomeric=True)
+    # --- tokenizer + representation (SMILES-AR default byte-identical) ---
+    repr_name = args.tokenizer          # 'smiles' | 'selfies'
+    frozen_vocab = None
+    if repr_name == 'selfies':
+        if not args.selfies_corpus:
+            raise SystemExit('--tokenizer selfies requires --selfies-corpus '
+                             '(a fixed pre-encoded subset from '
+                             'scripts/build_selfies_subset.py).')
+        from chemiker.data.selfies_subset import load_frozen_vocab
+        tokenizer = get_tokenizer('selfies')
+        # LOAD the FROZEN vocab (never rebuild / lazy-add) so ids are byte-identical
+        # across shards and across both arms.
+        frozen_vocab = load_frozen_vocab(args.selfies_corpus)
+        tokenizer.vocabulary = frozen_vocab
+        logger.info(f'SELFIES: frozen vocab loaded ({len(frozen_vocab)} tokens) '
+                    f'from {args.selfies_corpus}.vocab.json | corpus={args.selfies_corpus}')
+    else:
+        tokenizer = get_tokenizer('smiles', canonical=True, isomeric=True)
     preprocessor = MolecularDataPreprocessor(use_selfies=False, augment_smiles=False)
 
     # Data policy. Stage-1 (generic chemical language) uses --no-validate so no
@@ -286,29 +323,51 @@ def main():
     logger.info(f'Data policy: druglike_filter={validate}, standardizer={std_kwargs}')
 
     # --- model (fresh or resumed) ---
+    from chemiker.models import load_generator
     if args.resume and Path(args.resume).exists():
-        logger.info(f'Resuming from {args.resume}')
-        model = TransformerGenerator.load(args.resume, tokenizer)
+        logger.info(f'Resuming from {args.resume} (model={args.model})')
+        # load_generator dispatches on the checkpoint's saved model_type, so both
+        # AR and diffusion resume correctly through one call.
+        model = load_generator(args.resume, tokenizer)
         max_length = model.config.max_seq_length
     else:
         model_config = ModelConfig(
-            model_type='transformer', hidden_dim=args.hidden_dim,
+            model_type=args.model, hidden_dim=args.hidden_dim,
             num_layers=args.num_layers, num_heads=args.num_heads,
             dropout=args.dropout, max_seq_length=max_length,
+            num_diffusion_steps=args.num_diffusion_steps,
         )
-        model = get_model('transformer', model_config, tokenizer)
-    logger.info(f'Parameters: {model.num_parameters:,} | max_seq_length={max_length}')
+        model = get_model(args.model, model_config, tokenizer)
+    logger.info(f'Model: {args.model} | Parameters: {model.num_parameters:,} '
+                f'({model.num_trainable_parameters:,} trainable) | '
+                f'max_seq_length={max_length} | vocab={tokenizer.vocab_size}')
+
+    # For SELFIES the corpus/index is the FIXED pre-encoded subset, not --file.
+    if repr_name == 'selfies':
+        from chemiker.data.selfies_subset import load_selfies_subset_chunk
+        train_source = args.selfies_corpus
+    else:
+        train_source = args.file
+
+    def _load_chunk(source, n, seed):
+        """Representation-aware chunk loader -> ProcessedMolecule list."""
+        if repr_name == 'selfies':
+            return load_selfies_subset_chunk(
+                source, frozen_vocab, n, seed=seed,
+                max_token_len=args.max_token_len,
+            )
+        return load_chunk(source, n, seed, args.max_token_len,
+                          preprocessor, validate, std_kwargs, sample=args.sample_mode)
 
     # --- fixed validation set (sampled once) ---
     val_seed = args.val_seed if args.val_seed is not None else args.seed
     logger.info(f'Building fixed validation set ({args.val_size}, seed={val_seed}) ...')
-    val_data = load_chunk(args.file, args.val_size, val_seed, args.max_token_len,
-                          preprocessor, validate, std_kwargs, sample=args.sample_mode)
+    val_data = _load_chunk(train_source, args.val_size, val_seed)
     val_loader = DataLoader(
-        MolecularDataset(val_data, 'smiles', max_length=max_length),
+        MolecularDataset(val_data, repr_name, max_length=max_length),
         batch_size=args.batch_size, shuffle=False, collate_fn=collate_fn,
     )
-    logger.info(f'Validation molecules: {len(val_data)}')
+    logger.info(f'Validation molecules: {len(val_data)} (representation={repr_name})')
 
     # --- trainer ---
     training_config = TrainingConfig(
@@ -324,10 +383,11 @@ def main():
                     f'{torch.cuda.device_count()} visible CUDA device(s); '
                     f'effective batch {args.batch_size} split across them')
 
-    # Load the byte-offset index once and reuse it for every round's parallel sample.
-    train_index = SmilesIndex.load_or_build(args.file, smiles_col=0, id_col=1)
-    logger.info(f'Index: {len(train_index):,} molecules | data-prep workers='
-                f'{args.num_workers}')
+    # Load the byte-offset index once and reuse it for every round's sample. For
+    # SELFIES this is the FIXED pre-encoded subset's index; for SMILES it's --file.
+    train_index = SmilesIndex.load_or_build(train_source, smiles_col=0, id_col=1)
+    logger.info(f'Index: {len(train_index):,} molecules | source={train_source} | '
+                f'data-prep workers={args.num_workers}')
 
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -380,10 +440,18 @@ def main():
         seed_r = args.seed + round_idx
         logger.info(f'===== ROUND {round_idx}/{args.max_rounds} (seed={seed_r}{extra}) =====')
 
-        train_data = load_chunk_parallel(
-            train_index, args.chunk_size, seed_r, args.max_token_len,
-            validate, std_kwargs, args.num_workers,
-        )
+        if repr_name == 'selfies':
+            # Pre-encoded corpus: cheap re-tokenise against the frozen vocab
+            # (single-threaded is fine; no RDKit standardise per round).
+            train_data = load_selfies_subset_chunk(
+                train_source, frozen_vocab, args.chunk_size, seed=seed_r,
+                max_token_len=args.max_token_len,
+            )
+        else:
+            train_data = load_chunk_parallel(
+                train_index, args.chunk_size, seed_r, args.max_token_len,
+                validate, std_kwargs, args.num_workers,
+            )
         # Stage-1 unique accounting: distinct SAMPLED compounds by PubChem CID.
         round_cids = set()
         for p in train_data:
@@ -402,7 +470,7 @@ def main():
                     f'cumulative={len(seen_cids):,} total_presented={total_presented:,}')
 
         train_loader = DataLoader(
-            MolecularDataset(train_data, 'smiles', max_length=max_length),
+            MolecularDataset(train_data, repr_name, max_length=max_length),
             batch_size=args.batch_size, shuffle=True, collate_fn=collate_fn,
         )
         h = trainer.train(
@@ -506,13 +574,24 @@ def main():
 
     # --- generate + evaluate ---
     logger.info(f'Generating {args.num_samples} molecules ...')
+    gen_kwargs = {}
+    if args.model == 'diffusion':
+        # Pin + report the sampler step count (diffusion's ~10x cost lever).
+        gen_kwargs['num_sampling_steps'] = args.num_sampling_steps
+        logger.info(f'Diffusion sampler steps: '
+                    f'{args.num_sampling_steps or "min(num_diffusion_steps, 128)"}')
+    import time as _time
+    _t0 = _time.perf_counter()
     gen = model.generate(
         num_samples=args.num_samples,
         generation_config=GenerationConfig(
             temperature=args.temperature, top_k=args.top_k, top_p=args.top_p,
             max_length=max_length, num_samples=args.num_samples,
         ),
+        **gen_kwargs,
     )
+    logger.info(f'Generation wall-clock: {_time.perf_counter() - _t0:.2f}s for '
+                f'{args.num_samples} samples (model={args.model}).')
     valid = [s for s, v in zip(gen.sequences, gen.is_valid) if v]
     Path(args.samples_out).write_text('\n'.join(gen.sequences))
     for s in valid[:15]:
@@ -524,6 +603,15 @@ def main():
                 f'novel={metrics.get("novelty", float("nan")):.3f} '
                 f'div={metrics["diversity"]:.3f} '
                 f'MW_mean={metrics["mw"]["mean"]:.1f}')
+
+    # Property-distribution proxy (FCD stand-in): MW/LogP KS + Wasserstein of
+    # generated vs the held-out reference sample. See property_distance docstring.
+    from chemiker.evaluation.property_distance import (
+        property_distance, format_property_distance,
+    )
+    if recent_train_smiles:
+        pdist = property_distance(gen.sequences, recent_train_smiles[:20000])
+        logger.info(f'PROPERTY-DIST (FCD proxy) | {format_property_distance(pdist)}')
     logger.info(f'Reusable checkpoint: {out} (+ .best.pt, .vocab.json)')
     logger.info('Load later: scripts/generate.py --checkpoint ' + str(out))
 
