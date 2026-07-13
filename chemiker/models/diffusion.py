@@ -61,6 +61,19 @@ class DenoisingTransformer(nn.Module):
         B, T = noised_ids.shape
         device = noised_ids.device
 
+        # Guard the position-embedding table on the CPU side. Without this, an
+        # over-long sequence (T > num_positions) indexes the position embedding
+        # out of range and only surfaces as an *async* CUDA device-side assert
+        # (indexSelectLargeIndex: srcIndex < srcSelectDimSize) whose reported
+        # line is misleading. Fail loudly and precisely instead.
+        num_positions = self.position_embedding.num_embeddings
+        if T > num_positions:
+            raise ValueError(
+                f'sequence length T={T} exceeds position-embedding capacity '
+                f'({num_positions}); the diffusion sampler must not request a '
+                f'sequence longer than the model\'s max_seq_length.'
+            )
+
         tok_emb = self.token_embedding(noised_ids)
         pos = torch.arange(T, device=device).unsqueeze(0)
         pos_emb = self.position_embedding(pos)
@@ -232,7 +245,22 @@ class DiffusionGenerator(BaseGenerator):
         device = self.device
         self.eval()
 
-        seq_len = cfg.max_length
+        # Never build a sequence longer than the denoiser's position-embedding
+        # table (config.max_seq_length). The AR sampler slices its context to
+        # ``max_seq_length``; the diffusion sampler generates in place, so it
+        # must instead CLAMP the requested length. A caller that asks for a
+        # longer ``max_length`` (e.g. a 128-token eval driver against a model
+        # trained at max_seq_length=92) would otherwise index the position
+        # embedding out of range -> async CUDA device-side assert.
+        max_positions = self.denoiser.position_embedding.num_embeddings
+        seq_len = cfg.max_length or max_positions
+        if seq_len > max_positions:
+            logger.warning(
+                f'requested max_length={seq_len} exceeds model max_seq_length='
+                f'{max_positions}; clamping generated sequence length to '
+                f'{max_positions}.'
+            )
+            seq_len = max_positions
         end_id = self.tokenizer.vocabulary.end_id
         pad_id = self.tokenizer.vocabulary.pad_id
         vocab_size = self.tokenizer.vocab_size

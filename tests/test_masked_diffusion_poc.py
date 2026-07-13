@@ -203,6 +203,90 @@ def test_diffusion_generate_returns_smiles():
 
 
 # --------------------------------------------------------------------------- #
+# Regression: embedding indices must never go out of range.
+#
+# These guard the exact bug that crashed the Stage-1 head-to-head: the eval
+# driver requested max_length=128 against a model trained at max_seq_length=92,
+# so generate() built a 128-long sequence and indexed the 92-slot position
+# embedding out of range -> an *async* CUDA device-side assert
+# (indexSelectLargeIndex: srcIndex < srcSelectDimSize) misreported at the
+# timestep-embedding line. On CPU it would silently be an IndexError deep in
+# the embedding; on GPU it was a fatal, misleading crash.
+# --------------------------------------------------------------------------- #
+
+def test_token_and_mask_ids_within_embedding():
+    """Every id the denoiser can be fed (incl. <MASK>) is < embedding size."""
+    model, tok = _diffusion_model()
+    n_tok = model.denoiser.token_embedding.num_embeddings
+    n_out = model.denoiser.output_proj.out_features
+    # <MASK> was appended, and the embedding/output must be sized to include it.
+    assert model.mask_token_id < n_tok, 'mask id indexes token embedding OOB'
+    assert tok.vocab_size == n_tok == n_out, 'embedding/output not sized to vocab (incl <MASK>)'
+    # A real batch's max token id is in range too.
+    batch = _toy_batch(tok)
+    assert int(batch['input_ids'].max()) < n_tok
+
+
+def test_generate_longer_than_max_seq_does_not_crash():
+    """
+    Requesting max_length > model.max_seq_length must NOT index the position
+    embedding out of range — generate() clamps the sequence length to the
+    position-embedding capacity. This is the direct regression for the
+    head-to-head crash (128 requested vs 92-slot position embedding).
+    """
+    max_seq = 24
+    model, tok = _diffusion_model(max_seq=max_seq)
+    n_pos = model.denoiser.position_embedding.num_embeddings
+    assert n_pos == max_seq
+    # Ask for far more than the model supports.
+    gen = model.generate(
+        num_samples=4,
+        generation_config=GenerationConfig(max_length=128, num_samples=4),
+    )
+    assert len(gen.sequences) == 4
+    # No residual <MASK>, sequences decoded.
+    assert all(Vocabulary.MASK_TOKEN not in s for s in gen.sequences)
+
+
+def test_denoiser_forward_rejects_overlong_sequence():
+    """Over-long input to the denoiser fails LOUDLY on the CPU side (clear
+    ValueError) instead of an async CUDA device-side assert."""
+    max_seq = 16
+    model, tok = _diffusion_model(max_seq=max_seq)
+    bad = torch.zeros(2, max_seq + 5, dtype=torch.long)
+    tvec = torch.zeros(2, dtype=torch.long)
+    with pytest.raises(ValueError, match='position-embedding capacity'):
+        model.denoiser(bad, tvec)
+
+
+def test_diffusion_forward_backward_gpu_smoke():
+    """
+    GPU smoke baked into CI: when a CUDA device exists, run one full
+    forward+backward of the diffusion model on GPU. This exercises the exact
+    embedding index paths (token, position, timestep) on-device, so an
+    out-of-range index surfaces here as a test failure rather than only in a
+    multi-hour training/eval run. Skipped cleanly on CPU-only machines.
+    """
+    if not torch.cuda.is_available():
+        pytest.skip('no CUDA device')
+    model, tok = _diffusion_model(max_seq=32)
+    model = model.to('cuda')
+    batch = _toy_batch(tok, T=16)
+    batch = {k: v.to('cuda') for k, v in batch.items()}
+    out = model(batch)
+    assert torch.isfinite(out['loss'])
+    out['loss'].backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads and any(g.abs().sum() > 0 for g in grads)
+    # And a GPU generate() round-trip at a length > max_seq (the crash case).
+    gen = model.generate(
+        num_samples=4,
+        generation_config=GenerationConfig(max_length=128, num_samples=4),
+    )
+    assert len(gen.sequences) == 4
+
+
+# --------------------------------------------------------------------------- #
 # 3. load_generator dispatch shim
 # --------------------------------------------------------------------------- #
 
