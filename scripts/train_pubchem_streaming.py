@@ -23,6 +23,10 @@ Example:
 """
 
 import argparse
+import hashlib
+import json
+import os
+import signal
 from multiprocessing import Pool
 from pathlib import Path
 
@@ -80,6 +84,53 @@ def budget_stop_reason(total_presented, n_unique, corpus_size,
 
 
 # ---------------------------------------------------------------------------
+# Robust unique-compound key (B2). ZINC / arbitrary-corpus ids may be strings
+# (``ZINC000...``) or ints; `int(mol_id)` throws on the former, silently zeroing
+# the coverage counter. Hash the id (or, absent one, the canonical SMILES) to a
+# stable 64-bit int so `seen_cids` stays a compact int-set for ANY id scheme.
+# ---------------------------------------------------------------------------
+
+def stable_id_key(mol_id, smiles) -> int:
+    """Stable 64-bit key for unique-compound accounting (string- or int-id safe)."""
+    basis = mol_id if mol_id not in (None, '') else smiles
+    return int.from_bytes(
+        hashlib.blake2b(str(basis).encode('utf-8'), digest_size=8).digest(), 'big'
+    )
+
+
+def atomic_save(final_path, writer) -> None:
+    """Write via a temp sibling then ``os.replace`` (atomic on POSIX same-fs).
+
+    ``writer`` is a callable taking the temp path string and performing the
+    actual write (``model.save`` / ``vocab.save`` / ``SeenSet.save``). A crash
+    or SIGTERM mid-write leaves the previous good file untouched instead of a
+    truncated checkpoint (Pi-5).
+    """
+    final_path = Path(final_path)
+    tmp = final_path.with_name(final_path.name + '.tmp')
+    writer(str(tmp))
+    os.replace(tmp, final_path)
+
+
+# Set by a SIGTERM handler (Pi-5): the round loop checks it after each round's
+# atomic checkpoint and exits cleanly. `timeout --signal=TERM` (no --kill-after)
+# then lets the process finish the in-flight round and stop on a complete,
+# atomically-saved checkpoint. This is a WARM restart (weights/config only; no
+# optimiser/scheduler/RNG state) — NOT exact resume.
+_TERM_REQUESTED = False
+
+
+def _install_term_handler():
+    def _handler(signum, frame):
+        global _TERM_REQUESTED
+        _TERM_REQUESTED = True
+        logger.warning(f'Received signal {signum}; will checkpoint + stop at the '
+                       f'next round boundary (warm-restart-safe).')
+    signal.signal(signal.SIGTERM, _handler)
+    signal.signal(signal.SIGINT, _handler)
+
+
+# ---------------------------------------------------------------------------
 # Parallel per-round data prep.
 #
 # The default load_chunk runs single-threaded and (via preprocess_batch) also
@@ -91,6 +142,14 @@ def budget_stop_reason(total_presented, n_unique, corpus_size,
 _PROC: dict = {}
 
 
+#: Attrition tally keys reported per round + summed over the run (Pi-2).
+_ATTR_KEYS = ('parse', 'unk', 'roundtrip', 'toolong', 'empty', 'excluded')
+
+
+def _empty_attr():
+    return {k: 0 for k in _ATTR_KEYS}
+
+
 def _init_proc(validate, std_kwargs, max_token_len):
     from chemiker.data.loaders import SmilesFileLoader as _Loader
     from chemiker.tokenizers import get_tokenizer as _get_tok
@@ -100,41 +159,74 @@ def _init_proc(validate, std_kwargs, max_token_len):
         'x', smiles_col=0, id_col=1, standardize=True, validate=validate,
         calculate_properties=False, standardizer_kwargs=std_kwargs,
     )
-    _PROC['tok'] = _get_tok('smiles', canonical=True, isomeric=True)
+    tok = _get_tok('smiles', canonical=True, isomeric=True)
+    _PROC['tok'] = tok
     _PROC['mtl'] = max_token_len
+    _PROC['unk_id'] = tok.vocabulary.unk_id
 
 
 def _proc_pairs(pairs):
-    """Standardise + tokenise a shard of (smiles, mol_id) pairs -> ProcessedMolecule."""
+    """Standardise + tokenise a shard of (smiles, mol_id) pairs.
+
+    Returns ``(molecules, attrition)``. A row enters training ONLY if it is
+    losslessly representable by the fixed-vocab tokenizer (Pi-2): no ``<UNK>``
+    token AND an exact encode->decode round-trip back to the standardised
+    canonical SMILES. Every drop is bucketed into ``attrition`` so the caller
+    can report the rate (target <=0.1%).
+    """
     loader = _PROC['loader']
     tok = _PROC['tok']
     mtl = _PROC['mtl']
+    unk_id = _PROC['unk_id']
     out = []
+    attr = _empty_attr()
     for smi, mid in pairs:
         if not smi:
+            attr['parse'] += 1
             continue
         md = loader.process_molecule(smi, mid)
         if not (md and md.is_valid):
+            attr['parse'] += 1
             continue
         try:
             enc = tok.encode(md.smiles, validate=False)
         except Exception:
+            attr['parse'] += 1
             continue
         if not enc.is_valid:
+            attr['parse'] += 1
             continue
         ids = enc.token_ids
-        if not (0 < len(ids) <= mtl):
+        if len(ids) == 0:
+            attr['empty'] += 1
+            continue
+        if len(ids) > mtl:
+            attr['toolong'] += 1
+            continue
+        # Pi-2: reject corrupted representations. UNK-bearing rows never train.
+        if unk_id in ids:
+            attr['unk'] += 1
+            continue
+        # Round-trip fidelity: encode->decode must reconstruct the standardised
+        # canonical SMILES exactly. Catches any tokenise/detokenise loss beyond a
+        # bare UNK (measured + reported, per S5), so only lossless rows train.
+        decoded = tok.decode(ids)
+        if decoded != md.smiles:
+            attr['roundtrip'] += 1
             continue
         out.append(ProcessedMolecule(
             smiles=md.smiles, smiles_tokens=enc.tokens,
             smiles_token_ids=ids, mol_id=md.mol_id,
         ))
-    return out
+    return out, attr
 
 
-def load_chunk_parallel(index, n, seed, max_token_len, validate, std_kwargs, n_workers):
-    """Indexed uniform sample of n molecules, standardised+tokenised in parallel."""
-    pairs = index.sample(n, seed=seed)          # raw (smiles, mol_id), single read
+def proc_pairs_pool(pairs, max_token_len, validate, std_kwargs, n_workers):
+    """Standardise+tokenise a list of (smiles, id) pairs, fanned over workers.
+
+    Returns ``(molecules, attrition)``. Shared by the per-round sampler and the
+    held-out-val builder so both use the identical reject/round-trip logic.
+    """
     if n_workers <= 1 or len(pairs) < 20000:
         _init_proc(validate, std_kwargs, max_token_len)
         return _proc_pairs(pairs)
@@ -144,9 +236,32 @@ def load_chunk_parallel(index, n, seed, max_token_len, validate, std_kwargs, n_w
               initargs=(validate, std_kwargs, max_token_len)) as pool:
         results = pool.map(_proc_pairs, shards)
     out = []
-    for r in results:
+    attr = _empty_attr()
+    for r, a in results:
         out.extend(r)
-    return out
+        for k in _ATTR_KEYS:
+            attr[k] += a[k]
+    return out, attr
+
+
+def load_chunk_parallel(index, n, seed, max_token_len, validate, std_kwargs,
+                        n_workers, exclude_ids=None):
+    """Indexed uniform sample of n molecules, standardised+tokenised in parallel.
+
+    Returns ``(molecules, attrition)``. ``exclude_ids`` (a set of RAW corpus ids,
+    e.g. the held-out validation ids) is filtered O(1) BEFORE any heavy work so
+    validation molecules can never enter a training round (Pi-3); the excluded
+    count is recorded in ``attrition['excluded']``.
+    """
+    pairs = index.sample(n, seed=seed)          # raw (smiles, mol_id), single read
+    n_excluded = 0
+    if exclude_ids:
+        kept = [(s, i) for (s, i) in pairs if i not in exclude_ids]
+        n_excluded = len(pairs) - len(kept)
+        pairs = kept
+    out, attr = proc_pairs_pool(pairs, max_token_len, validate, std_kwargs, n_workers)
+    attr['excluded'] += n_excluded
+    return out, attr
 
 
 def parse_args():
@@ -211,6 +326,18 @@ def parse_args():
     p.add_argument('--data-parallel', action='store_true',
                    help='Replicate forward/backward across all visible CUDA GPUs '
                         '(nn.DataParallel). Effective batch is split across GPUs.')
+    p.add_argument('--require-cuda-devices', type=int, default=None,
+                   help='Fail-fast guard (Pi-1): with --data-parallel, abort unless '
+                        'EXACTLY this many CUDA devices are visible (e.g. 3). Also '
+                        'checks --batch-size is divisible by it. Default: no check.')
+    p.add_argument('--amp', action='store_true',
+                   help='Enable mixed-precision (autocast + GradScaler) on CUDA. '
+                        'Default OFF (fp32) — matches the historical recipe; enable '
+                        'once the pilot confirms finite/stable loss (Pi-4).')
+    p.add_argument('--warmup-steps', type=int, default=200,
+                   help='LR linear-warmup steps, then flat (no decay). Historically '
+                        'a fixed 200; for a long run set ~1-2%% of expected optimiser '
+                        'steps (Pi-4). Default 200 preserves prior behaviour.')
     p.add_argument('--num-workers', type=int, default=1,
                    help='CPU processes for per-round data prep (standardise+tokenise). '
                         '1 = single-threaded (legacy path).')
@@ -220,10 +347,22 @@ def parse_args():
                    help='Seed for the fixed validation set (defaults to --seed). '
                         'Set this equal across runs so val_loss stays comparable when '
                         'resuming with a different --seed for fresh training chunks.')
+    p.add_argument('--val-holdout', default=None,
+                   help='(SMILES + indexed mode) TRULY held-out validation (Pi-3): '
+                        'draw --val-size ids uniformly by --val-seed from the corpus '
+                        'index, persist {ids, canonical SMILES} to this .json, and '
+                        'EXCLUDE those raw ids from every training round. Measured '
+                        'train/val overlap is reported (expect 0). Default OFF (legacy '
+                        'val sampling, no exclusion).')
     p.add_argument('--sample-mode', default='random', choices=['random', 'indexed'],
                    help="How to sample each chunk: 'random' (byte-offset seek) or "
                         "'indexed' (prebuilt offset index; fast + uniform; best for huge "
                         "files resampled many times)")
+    p.add_argument('--assert-index-fresh', action='store_true',
+                   help='Refuse to launch if the offset index is stale/missing '
+                        '(Pi-4/S3): otherwise load_or_build would silently re-scan '
+                        'all N lines INSIDE the timed run (hours on ZINC). Re-index '
+                        'deliberately beforehand instead.')
     # generation / eval
     p.add_argument('--num-samples', type=int, default=200)
     p.add_argument('--temperature', type=float, default=0.9)
@@ -282,6 +421,16 @@ def main():
     args = parse_args()
     device = torch.device(args.device)
     max_length = args.max_token_len + 2  # + START / END
+
+    # Graceful, warm-restart-safe shutdown (Pi-5) + reproducible init/dropout.
+    _install_term_handler()
+    import random as _random
+    import numpy as _np
+    _random.seed(args.seed)
+    _np.random.seed(args.seed & 0xFFFFFFFF)
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
 
     logger.info('=' * 60)
     logger.info('Chemiker — streaming/resampled training')
@@ -356,38 +505,103 @@ def main():
                 source, frozen_vocab, n, seed=seed,
                 max_token_len=args.max_token_len,
             )
+        # SMILES legacy val path returns just a list (no attrition needed here).
         return load_chunk(source, n, seed, args.max_token_len,
                           preprocessor, validate, std_kwargs, sample=args.sample_mode)
 
-    # --- fixed validation set (sampled once) ---
+    # Load the byte-offset index once and reuse it for every round's sample. For
+    # SELFIES this is the FIXED pre-encoded subset's index; for SMILES it's --file.
+    # Index freshness (Pi-4 #4 / S3): a stale index makes load_or_build silently
+    # re-scan all N lines (hours on ZINC) INSIDE the timed run. With
+    # --assert-index-fresh we refuse that and demand a deliberate pre-run reindex.
+    fresh = SmilesIndex.is_fresh(train_source)
+    _idx_npy, _idx_json, _ = SmilesIndex.paths(train_source)
+    logger.info(f'Index freshness: fresh={fresh} | idx.npy={_idx_npy.exists()} '
+                f'idx.json={_idx_json.exists()} | source={train_source}')
+    if args.assert_index_fresh and not fresh:
+        raise SystemExit(
+            f'--assert-index-fresh: offset index for {train_source} is STALE/missing '
+            f'(idx.npy={_idx_npy.exists()}, idx.json={_idx_json.exists()}). Re-index '
+            f'deliberately BEFORE the timed run — refusing to auto-rebuild inside it.')
+    train_index = SmilesIndex.load_or_build(train_source, smiles_col=0, id_col=1)
+    logger.info(f'Index: {len(train_index):,} molecules | source={train_source} | '
+                f'data-prep workers={args.num_workers}')
+
+    # --- validation set ---
     val_seed = args.val_seed if args.val_seed is not None else args.seed
-    logger.info(f'Building fixed validation set ({args.val_size}, seed={val_seed}) ...')
-    val_data = _load_chunk(train_source, args.val_size, val_seed)
+    val_exclude_ids = None
+    if args.val_holdout and repr_name != 'selfies':
+        # TRULY held-out validation (Pi-3b): draw val ids from the SAME index the
+        # training rounds sample, persist them, and exclude them from every round
+        # so val molecules can never leak into training. Reported overlap -> 0.
+        logger.info(f'Held-out validation: drawing {args.val_size} ids '
+                    f'(seed={val_seed}) from the corpus index ...')
+        val_pairs = train_index.sample(args.val_size, seed=val_seed)
+        val_exclude_ids = {i for (_s, i) in val_pairs if i is not None}
+        val_data, _val_attr = proc_pairs_pool(
+            val_pairs, args.max_token_len, validate, std_kwargs, args.num_workers)
+        holdout = {
+            'val_seed': val_seed, 'val_size': args.val_size,
+            'n_drawn': len(val_pairs), 'n_ids': len(val_exclude_ids),
+            'n_processed': len(val_data),
+            'ids': sorted(val_exclude_ids),
+            'smiles': [p.smiles for p in val_data],
+            'source': str(train_source),
+        }
+        atomic_save(args.val_holdout,
+                    lambda t: Path(t).write_text(json.dumps(holdout)))
+        logger.info(f'Held-out val: {len(val_exclude_ids):,} unique ids excluded '
+                    f'from training; {len(val_data):,} val molecules -> '
+                    f'{args.val_holdout}')
+    else:
+        logger.info(f'Building fixed validation set ({args.val_size}, seed={val_seed}) '
+                    f'[legacy: no train exclusion] ...')
+        val_data = _load_chunk(train_source, args.val_size, val_seed)
     val_loader = DataLoader(
         MolecularDataset(val_data, repr_name, max_length=max_length),
         batch_size=args.batch_size, shuffle=False, collate_fn=collate_fn,
     )
     logger.info(f'Validation molecules: {len(val_data)} (representation={repr_name})')
 
+    # --- multi-GPU fail-fast (Pi-1) ---
+    # DataParallel is NOT automatic: the trainer only replicates when
+    # `trainer.data_parallel` is True AND >1 CUDA device is visible (see
+    # chemiker/training/trainer.py). Make that explicit and refuse to launch a
+    # long run on the wrong device topology.
+    if args.data_parallel:
+        n_dev = torch.cuda.device_count()
+        if device.type != 'cuda':
+            raise SystemExit(f'--data-parallel requires --device cuda, got '
+                             f'{device.type!r}.')
+        if n_dev < 2:
+            raise SystemExit(f'--data-parallel needs >1 visible CUDA device, saw '
+                             f'{n_dev}. Set CUDA_VISIBLE_DEVICES.')
+        if args.require_cuda_devices is not None:
+            if n_dev != args.require_cuda_devices:
+                raise SystemExit(
+                    f'--require-cuda-devices={args.require_cuda_devices} but '
+                    f'{n_dev} CUDA device(s) are visible. Fix CUDA_VISIBLE_DEVICES '
+                    f'before launching (guard against a partial-GPU run).')
+            if args.batch_size % args.require_cuda_devices != 0:
+                raise SystemExit(
+                    f'--batch-size {args.batch_size} is not divisible by '
+                    f'{args.require_cuda_devices} GPUs (B3): DataParallel would '
+                    f'split unevenly. Pass per_GPU_fit x {args.require_cuda_devices}.')
+        logger.info(f'Multi-GPU: DataParallel ACTIVE over {n_dev} visible CUDA '
+                    f'device(s); effective batch {args.batch_size} split '
+                    f'{args.batch_size // n_dev}/GPU.')
+
     # --- trainer ---
     training_config = TrainingConfig(
         epochs=args.epochs_per_round, learning_rate=args.lr,
-        batch_size=args.batch_size, gradient_clip=1.0, use_amp=False,
-        warmup_steps=200, log_every_n_steps=200,
+        batch_size=args.batch_size, gradient_clip=1.0, use_amp=args.amp,
+        warmup_steps=args.warmup_steps, log_every_n_steps=200,
     )
+    logger.info(f'Runtime policy: AMP={args.amp} (fp32 fallback), '
+                f'warmup_steps={args.warmup_steps}, lr={args.lr} (flat, no decay).')
     cb = RoundEpochLogger(log_every_n_steps=200)
     trainer = Trainer(config=training_config, callbacks=[cb])
     trainer.data_parallel = args.data_parallel
-    if args.data_parallel:
-        logger.info(f'Multi-GPU: DataParallel requested over '
-                    f'{torch.cuda.device_count()} visible CUDA device(s); '
-                    f'effective batch {args.batch_size} split across them')
-
-    # Load the byte-offset index once and reuse it for every round's sample. For
-    # SELFIES this is the FIXED pre-encoded subset's index; for SMILES it's --file.
-    train_index = SmilesIndex.load_or_build(train_source, smiles_col=0, id_col=1)
-    logger.info(f'Index: {len(train_index):,} molecules | source={train_source} | '
-                f'data-prep workers={args.num_workers}')
 
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -396,9 +610,12 @@ def main():
     per_round_val: list = []
     recent_train_smiles: list = []
 
-    # --- unique-example accounting (Stage 1: distinct SAMPLED compounds by CID) ---
+    # --- unique-example accounting (Stage 1: distinct SAMPLED compounds by id) ---
+    # `seen_cids` holds stable 64-bit id hashes (B2), so string ZINC ids work.
     seen_cids: set = set()
     total_presented = 0
+    run_attr = _empty_attr()          # cumulative tokeniser attrition (Pi-2)
+    run_val_overlap = 0               # cumulative train/val id overlaps (Pi-3)
 
     # --- Phase-2 provenance/budget knobs (all optional; default OFF) ---
     # ② sampled SeenSet (live record of every drawn compound's InChIKey).
@@ -435,7 +652,7 @@ def main():
 
     def do_round(round_idx, extra=''):
         """One round: parallel sample -> unique-track -> train -> return val_loss."""
-        nonlocal total_presented
+        nonlocal total_presented, run_val_overlap
         cb.round_idx = round_idx
         seed_r = args.seed + round_idx
         logger.info(f'===== ROUND {round_idx}/{args.max_rounds} (seed={seed_r}{extra}) =====')
@@ -447,27 +664,35 @@ def main():
                 train_source, frozen_vocab, args.chunk_size, seed=seed_r,
                 max_token_len=args.max_token_len,
             )
+            attr = _empty_attr()
         else:
-            train_data = load_chunk_parallel(
+            train_data, attr = load_chunk_parallel(
                 train_index, args.chunk_size, seed_r, args.max_token_len,
                 validate, std_kwargs, args.num_workers,
+                exclude_ids=val_exclude_ids,
             )
-        # Stage-1 unique accounting: distinct SAMPLED compounds by PubChem CID.
-        round_cids = set()
-        for p in train_data:
-            try:
-                round_cids.add(int(p.mol_id))
-            except (TypeError, ValueError):
-                continue
+        for k in _ATTR_KEYS:
+            run_attr[k] += attr[k]
+        run_val_overlap += attr['excluded']
+        # Stage-1 unique accounting: distinct SAMPLED compounds by stable id hash
+        # (B2 — string- or int-id safe; falls back to canonical SMILES if id-less).
+        round_cids = {stable_id_key(p.mol_id, p.smiles) for p in train_data}
         new_unique = len(round_cids - seen_cids)
         seen_cids.update(round_cids)
         total_presented += len(train_data)
-        # ② live-record drawn compounds (InChIKey) into the sampled SeenSet.
+        # ② live-record accepted trained compounds (InChIKey) into the sampled
+        # SeenSet -> post-run target-compound match report + novelty-vs-trained.
         if sampled_seen is not None:
             sampled_seen.add_many(p.smiles for p in train_data)
+        n_raw = len(train_data) + sum(attr[k] for k in _ATTR_KEYS)
+        attr_rate = 100.0 * (n_raw - len(train_data)) / max(1, n_raw)
         logger.info(f'Round {round_idx}: {len(train_data):,} molecules loaded | '
                     f'UNIQUE round_distinct={len(round_cids):,} new={new_unique:,} '
                     f'cumulative={len(seen_cids):,} total_presented={total_presented:,}')
+        logger.info(f'Round {round_idx} attrition: {attr_rate:.3f}% of {n_raw:,} raw | '
+                    f'parse={attr["parse"]:,} unk={attr["unk"]:,} '
+                    f'roundtrip={attr["roundtrip"]:,} toolong={attr["toolong"]:,} '
+                    f'empty={attr["empty"]:,} val_excluded={attr["excluded"]:,}')
 
         train_loader = DataLoader(
             MolecularDataset(train_data, repr_name, max_length=max_length),
@@ -484,6 +709,16 @@ def main():
         per_round_val.append(rv)
         return rv, [p.smiles for p in train_data]
 
+    def save_checkpoint(is_best):
+        """Atomic temp->rename saves (Pi-5): a crash/SIGTERM mid-write can never
+        truncate the live checkpoint. Weights/config + vocab (+ optional seen-set)."""
+        if is_best:
+            atomic_save(out.with_suffix('.best.pt'), model.save)
+        atomic_save(out, model.save)
+        atomic_save(out.with_suffix('.vocab.json'), tokenizer.vocabulary.save)
+        if sampled_seen is not None:
+            atomic_save(sampled_seen_path, sampled_seen.save)
+
     round_idx = 0
     if args.patience is not None:
         # --- early stopping with a k=patience lookback on val_loss ---
@@ -494,17 +729,18 @@ def main():
             round_idx += 1
             round_val, recent_train_smiles = do_round(round_idx)
             improved = round_val < best_val - args.min_delta
-            if round_val < best_val:
+            is_best = round_val < best_val
+            if is_best:
                 best_val = round_val
-                model.save(str(out.with_suffix('.best.pt')))
-            model.save(str(out))
-            tokenizer.vocabulary.save(out.with_suffix('.vocab.json'))
+            save_checkpoint(is_best=is_best)
             no_improve = 0 if improved else no_improve + 1
-            if sampled_seen is not None:
-                sampled_seen.save(sampled_seen_path)
             logger.info(f'ROUND {round_idx} DONE | val_loss={round_val:.4f} | '
                         f'best={best_val:.4f} | no_improve={no_improve}/{args.patience} | '
                         f'global_step={trainer.global_step} | checkpoint={out}')
+            if _TERM_REQUESTED:
+                logger.info(f'SIGTERM/SIGINT: warm-restart checkpoint written after '
+                            f'round {round_idx}; stopping cleanly.')
+                break
             stop_reason = budget_reached()
             if stop_reason:
                 logger.info(f'Budget stop ({stop_reason}) — stopped after {round_idx} rounds.')
@@ -527,16 +763,18 @@ def main():
             for _ in range(args.rounds):
                 round_idx += 1
                 round_val, recent_train_smiles = do_round(round_idx, f', block {block}')
-                model.save(str(out))
-                tokenizer.vocabulary.save(out.with_suffix('.vocab.json'))
-                if round_val < best_val:
+                is_best = round_val < best_val
+                if is_best:
                     best_val = round_val
-                    model.save(str(out.with_suffix('.best.pt')))
-                if sampled_seen is not None:
-                    sampled_seen.save(sampled_seen_path)
+                save_checkpoint(is_best=is_best)
                 logger.info(f'ROUND {round_idx} DONE | val_loss={round_val:.4f} | '
                             f'best={best_val:.4f} | global_step={trainer.global_step} | '
                             f'checkpoint={out}')
+                if _TERM_REQUESTED:
+                    logger.info(f'SIGTERM/SIGINT: warm-restart checkpoint written after '
+                                f'round {round_idx}; stopping cleanly.')
+                    budget_stop = True
+                    break
                 stop_reason = budget_reached()
                 if stop_reason:
                     logger.info(f'Budget stop ({stop_reason}) — stopped after '
@@ -563,8 +801,21 @@ def main():
                 f'distinct_compounds_sampled={len(seen_cids):,} '
                 f'({100 * len(seen_cids) / max(1, len(train_index)):.3f}% of corpus)')
 
+    # Attrition + val-overlap summary (Pi-2 / Pi-3).
+    total_dropped = sum(run_attr[k] for k in _ATTR_KEYS)
+    n_raw_total = total_presented + total_dropped
+    logger.info(f'ATTRITION SUMMARY | dropped={total_dropped:,}/{n_raw_total:,} '
+                f'({100.0 * total_dropped / max(1, n_raw_total):.4f}%) | '
+                f'parse={run_attr["parse"]:,} unk={run_attr["unk"]:,} '
+                f'roundtrip={run_attr["roundtrip"]:,} toolong={run_attr["toolong"]:,} '
+                f'empty={run_attr["empty"]:,}')
+    if val_exclude_ids is not None:
+        logger.info(f'VAL OVERLAP (Pi-3) | held-out ids={len(val_exclude_ids):,} | '
+                    f'train draws hitting a val id (excluded)={run_val_overlap:,} '
+                    f'-> zero val molecules entered training.')
+
     if sampled_seen is not None:
-        sampled_seen.save(sampled_seen_path)
+        atomic_save(sampled_seen_path, sampled_seen.save)
         logger.info(f'Sampled SeenSet ({len(sampled_seen):,} InChIKeys) saved -> '
                     f'{sampled_seen_path}')
 
