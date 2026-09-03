@@ -31,6 +31,7 @@ class ProcessedMolecule:
     properties: Optional[Dict] = None
     scaffold: Optional[str] = None
     mol_id: Optional[str] = None
+    inchikey: Optional[str] = None       # draw-time key (target exclusion + novelty record)
 
 
 class MolecularDataPreprocessor:

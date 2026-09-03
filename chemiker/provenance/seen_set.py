@@ -288,6 +288,24 @@ class SeenSet:
                 added += 1
         return added
 
+    def add_keys(self, keys: Iterable[str]) -> int:
+        """Add PRE-COMPUTED identity keys directly (no re-standardisation / re-keying).
+
+        Used when the draw pipeline already computed each molecule's InChIKey (for the
+        target-exclusion check), so the novelty record reuses that key instead of paying
+        for a second InChIKey pass."""
+        added = 0
+        for k in keys:
+            if not k:
+                self.n_skipped += 1
+                continue
+            if self.backend == 'exact':
+                self._exact.add(k)
+            else:
+                self._bloom.add(k)
+            added += 1
+        return added
+
     # -- merge --------------------------------------------------------------
 
     def merge_from(self, other: 'SeenSet') -> 'SeenSet':

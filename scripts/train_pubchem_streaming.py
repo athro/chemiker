@@ -147,7 +147,15 @@ _FROZEN_SMILES_VOCAB: 'str | None' = None
 
 
 #: Attrition tally keys reported per round + summed over the run (Pi-2).
-_ATTR_KEYS = ('parse', 'unk', 'roundtrip', 'toolong', 'empty', 'excluded')
+_ATTR_KEYS = ('parse', 'unk', 'roundtrip', 'toolong', 'empty', 'excluded',
+              'target_excluded')
+# Draw-time InChIKey target exclusion (human 2026-09-03): the ~800 UV+bee target
+# InChIKeys, loaded once and set BEFORE the worker pool forks (inherited by workers).
+# When set, each ACCEPTED drawn molecule's InChIKey is computed and the row is dropped
+# if it matches a target (guarantees zero target contamination). _COMPUTE_IK also turns
+# on when --record-sampled is used, so the novelty record reuses the same key.
+_EXCLUDE_IK: 'frozenset | None' = None
+_COMPUTE_IK: bool = False
 
 
 def _empty_attr():
@@ -221,9 +229,20 @@ def _proc_pairs(pairs):
         if decoded != md.smiles:
             attr['roundtrip'] += 1
             continue
+        ik = None
+        if _COMPUTE_IK:
+            # InChIKey of the standardised molecule (matches the target-key path);
+            # computed HERE in the worker pool (parallel) and reused for the novelty
+            # record, so there is no second serial InChIKey pass.
+            from rdkit import Chem as _Chem
+            _m = _Chem.MolFromSmiles(md.smiles)
+            ik = _Chem.MolToInchiKey(_m) if _m is not None else None
+            if _EXCLUDE_IK and ik is not None and ik in _EXCLUDE_IK:
+                attr['target_excluded'] += 1        # a UV/bee target — never trained on
+                continue
         out.append(ProcessedMolecule(
             smiles=md.smiles, smiles_tokens=enc.tokens,
-            smiles_token_ids=ids, mol_id=md.mol_id,
+            smiles_token_ids=ids, mol_id=md.mol_id, inchikey=ik,
         ))
     return out, attr
 
@@ -390,6 +409,12 @@ def parse_args():
                    help='Persist a SeenSet (bloom, inchikey) of every compound drawn '
                         'during training to this .pkl (next to the checkpoint), for '
                         'novelty-vs-actually-sampled afterwards. Default OFF.')
+    p.add_argument('--exclude-inchikeys', nargs='+', default=None,
+                   help='Target .smi file(s) (UV filters + bee_safe + bee_toxic). Their '
+                        'InChIKeys are computed once (under this run policy) and any drawn '
+                        'molecule whose InChIKey matches is DROPPED at draw time '
+                        '(guarantees the downstream target refs are never trained on). '
+                        'Excluded count -> attrition["target_excluded"].')
     p.add_argument('--max-compounds', type=int, default=None,
                    help='Stop after this many compounds PRESENTED (cumulative across '
                         'rounds). Reuses the existing presented counter. Default: no cap.')
@@ -686,6 +711,44 @@ def main():
     per_round_val: list = []
     recent_train_smiles: list = []
 
+    # ---- draw-time target-exclusion set (human 2026-09-03): compute the UV+bee target
+    # InChIKeys ONCE under THIS run's std policy, so drawn PubChem molecules matching a
+    # target are dropped at draw time (guarantees zero target contamination). Also turns
+    # on in-worker InChIKey computation when --record-sampled is used. ----
+    global _EXCLUDE_IK, _COMPUTE_IK
+    import hashlib as _hl_
+    exclude_sha = ''
+    n_exclude_ik = 0
+    if args.exclude_inchikeys:
+        from chemiker.data.loaders import SmilesFileLoader as _TLoader
+        from rdkit import Chem as _TChem
+        _tld = _TLoader('x', smiles_col=0, id_col=1, standardize=True, validate=False,
+                        calculate_properties=False, standardizer_kwargs=std_kwargs)
+        _ikset = set()
+        _files_seen = 0
+        for _f in args.exclude_inchikeys:
+            if not os.path.exists(_f):
+                raise SystemExit(f'--exclude-inchikeys file not found: {_f}')
+            _files_seen += 1
+            for _line in open(_f, encoding='utf-8', errors='ignore'):
+                _line = _line.strip()
+                if not _line:
+                    continue
+                _s = _line.split()[0]
+                if _s.lower() == 'smiles':
+                    continue
+                _md = _tld.process_molecule(_s, None)
+                if _md and _md.is_valid:
+                    _m = _TChem.MolFromSmiles(_md.smiles)
+                    if _m is not None:
+                        _ikset.add(_TChem.MolToInchiKey(_m))
+        _EXCLUDE_IK = frozenset(_ikset)
+        n_exclude_ik = len(_EXCLUDE_IK)
+        exclude_sha = _hl_.sha256('\n'.join(sorted(_EXCLUDE_IK)).encode()).hexdigest()
+        logger.info(f'Draw-time target exclusion: {n_exclude_ik} InChIKeys from '
+                    f'{_files_seen} file(s) {args.exclude_inchikeys} | set_sha256={exclude_sha}')
+    _COMPUTE_IK = bool(_EXCLUDE_IK) or bool(args.record_sampled)
+
     # ---- B2: transactional restart-safe checkpoint identity + optional resume ----
     import hashlib as _hl
     from chemiker.training.checkpoint import (
@@ -707,7 +770,7 @@ def main():
         holdout_sha256=(sha256_file(_holdout)
                         if _holdout and os.path.exists(_holdout) else ''),
         no_validate=bool(args.no_validate), keep_salts=bool(args.keep_salts),
-        keep_charges=bool(args.keep_charges),
+        keep_charges=bool(args.keep_charges), exclude_inchikeys_sha=exclude_sha,
         learning_rate=float(args.lr), weight_decay=float(training_config.weight_decay),
         lr_schedule=lr_schedule, lr_decay_steps=int(args.lr_decay_steps),
         lr_min_ratio=float(args.lr_min_ratio), warmup_steps=int(args.warmup_steps),
@@ -812,7 +875,12 @@ def main():
         # ② live-record accepted trained compounds (InChIKey) into the sampled
         # SeenSet -> post-run target-compound match report + novelty-vs-trained.
         if sampled_seen is not None:
-            sampled_seen.add_many(p.smiles for p in train_data)
+            # reuse the InChIKey already computed in the workers (no 2nd pass); fall
+            # back to SMILES-keying only if a row somehow lacks a key.
+            if all(p.inchikey for p in train_data):
+                sampled_seen.add_keys(p.inchikey for p in train_data)
+            else:
+                sampled_seen.add_many(p.smiles for p in train_data)
         n_raw = len(train_data) + sum(attr[k] for k in _ATTR_KEYS)
         attr_rate = 100.0 * (n_raw - len(train_data)) / max(1, n_raw)
         logger.info(f'Round {round_idx}: {len(train_data):,} molecules loaded | '
@@ -821,7 +889,8 @@ def main():
         logger.info(f'Round {round_idx} attrition: {attr_rate:.3f}% of {n_raw:,} raw | '
                     f'parse={attr["parse"]:,} unk={attr["unk"]:,} '
                     f'roundtrip={attr["roundtrip"]:,} toolong={attr["toolong"]:,} '
-                    f'empty={attr["empty"]:,} val_excluded={attr["excluded"]:,}')
+                    f'empty={attr["empty"]:,} val_excluded={attr["excluded"]:,} '
+                    f'target_excluded={attr["target_excluded"]:,}')
 
         train_loader = DataLoader(
             MolecularDataset(train_data, repr_name, max_length=max_length),

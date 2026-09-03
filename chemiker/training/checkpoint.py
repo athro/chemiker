@@ -44,8 +44,8 @@ IDENTITY_KEYS = (
     # data identity (paths + content hashes, not just size/mtime)
     'vocab_sha256', 'corpus_path', 'corpus_sha256', 'corpus_size', 'corpus_mtime_ns',
     'index_path', 'index_sha256', 'holdout_sha256',
-    # data policy
-    'no_validate', 'keep_salts', 'keep_charges',
+    # data policy (incl. the draw-time target-exclusion set)
+    'no_validate', 'keep_salts', 'keep_charges', 'exclude_inchikeys_sha',
     # optimiser + LR schedule
     'learning_rate', 'weight_decay', 'lr_schedule', 'lr_decay_steps', 'lr_min_ratio',
     'warmup_steps',
