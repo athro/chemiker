@@ -77,13 +77,50 @@ def emitted_tokens(paths, superset_tok, sample=0):
     return c
 
 
+def _count_chunk(args):
+    """Worker: tokenize+count one byte-range of a .smi (skip the partial first line)."""
+    path, start, end = args
+    sup = _superset_tokenizer()
+    c = Counter()
+    with open(path, 'rb') as f:
+        f.seek(start)
+        if start != 0:
+            f.readline()
+        while f.tell() < end:
+            raw = f.readline()
+            if not raw:
+                break
+            s = raw.decode('utf-8', 'ignore').split()
+            if not s or s[0].lower() == 'smiles':
+                continue
+            c.update(sup.tokenize(s[0]))
+    return c
+
+
+def count_tokens_parallel(path, workers):
+    """EXACT full-corpus token frequencies via parallel byte-range chunks (unbiased;
+    no sampling). Merges per-chunk Counters."""
+    import multiprocessing as mp
+    size = os.path.getsize(path)
+    bounds = [(i * size // workers, (i + 1) * size // workers) for i in range(workers)]
+    with mp.Pool(workers) as pool:
+        parts = pool.map(_count_chunk, [(path, s, e) for s, e in bounds])
+    total = Counter()
+    for p in parts:
+        total.update(p)
+    return total
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--targets', nargs='+', required=True,
                     help='target .smi (bee_safe, bee_toxic, UV_* …) — ALL tokens kept')
     ap.add_argument('--pubchem', default=None, help='PubChem .smi for the frequency rule')
-    ap.add_argument('--pubchem-sample', type=int, default=2_000_000)
+    ap.add_argument('--pubchem-sample', type=int, default=0,
+                    help='0 = FULL exact scan (default); >0 = head-limited (testing only)')
+    ap.add_argument('--pubchem-workers', type=int, default=24,
+                    help='parallel byte-chunk workers for the full PubChem token count')
     ap.add_argument('--min-count', type=int, default=100,
                     help='keep a PubChem-observed token appearing in >= this many rows')
     ap.add_argument('--out', required=True, help='frozen vocab .json to write')
@@ -105,15 +142,23 @@ def main(argv=None):
     # PUBCHEM: observed tokens above the pinned frequency (row-count proxy = token count)
     pubchem_extra, pubchem_report = [], {}
     if args.pubchem:
-        pc = emitted_tokens([args.pubchem], sup, sample=args.pubchem_sample)
-        pubchem_extra = sorted(t for t, c in pc.items()
-                               if t not in base_set and t not in set(target_extra)
-                               and c >= args.min_count)
-        pubchem_report = {'sample': args.pubchem_sample, 'min_count': args.min_count,
-                          'kept': pubchem_extra,
-                          'below_threshold_distinct': sum(
-                              1 for t, c in pc.items()
-                              if t not in base_set and c < args.min_count)}
+        # FULL exact scan (parallel byte-chunks) unless a head-limit is forced.
+        if args.pubchem_sample and args.pubchem_sample > 0:
+            pc = emitted_tokens([args.pubchem], sup, sample=args.pubchem_sample)
+        else:
+            pc = count_tokens_parallel(args.pubchem, args.pubchem_workers)
+        tgt_set = set(target_extra)
+        cand = {t: c for t, c in pc.items() if t not in base_set and t not in tgt_set}
+        pubchem_extra = sorted(t for t, c in cand.items() if c >= args.min_count)
+        below = sorted(((t, c) for t, c in cand.items() if c < args.min_count),
+                       key=lambda kv: -kv[1])
+        pubchem_report = {
+            'sample': args.pubchem_sample, 'min_count': args.min_count,
+            'kept': pubchem_extra,
+            'kept_counts': {t: cand[t] for t in pubchem_extra},
+            'below_threshold_top': below[:40],           # data to justify the pin
+            'below_threshold_distinct': len(below),
+        }
 
     # APPEND-ONLY: base (id order) THEN sorted target extras THEN pubchem extras
     frozen = Vocabulary(tokens=None)                 # specials only
