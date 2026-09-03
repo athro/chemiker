@@ -22,15 +22,49 @@ from chemiker.config import RLConfig, ObjectiveSpec
 from chemiker.oracles.base import BaseOracle, RDKitOracle
 
 
+def _logistic(z: float) -> float:
+    """Numerically stable logistic 1/(1+e^-z). Branch-free of overflow: for z>=0
+    use e^-z (<=1), for z<0 use e^z/(1+e^z) (<=1). Saturates cleanly at +/-inf."""
+    if z >= 0.0:
+        return 1.0 / (1.0 + math.exp(-z))
+    ez = math.exp(z)
+    return ez / (1.0 + ez)
+
+
 def _desirability(spec: ObjectiveSpec, value: float) -> float:
-    """Map a raw property value to [0, 1] according to the objective's goal."""
+    """
+    Map a raw property value to a [0, 1] *desirability* according to the goal.
+
+    Note: the sigmoid/band outputs are DESIRABILITIES (a shaped preference in
+    [0,1]), never probabilities.
+    """
     if value is None or math.isnan(value):
         return 0.0
+
+    if spec.goal == 'sigmoid':
+        # one-sided soft threshold; sign from `direction`.
+        # desirability = logistic(+/-(x - midpoint)/width)
+        z = (value - spec.midpoint) / spec.width
+        if spec.direction == 'decreasing':
+            z = -z
+        return _logistic(z)
+
+    if spec.goal == 'band':
+        # two-sided band desirability (NOT a probability):
+        # logistic((x-low)/edge_width) * logistic((high-x)/edge_width)
+        z_lo = (value - spec.low) / spec.edge_width
+        z_hi = (spec.high - value) / spec.edge_width
+        return _logistic(z_lo) * _logistic(z_hi)
+
     if spec.goal == 'target':
         if spec.target is None:
             raise ValueError(f"objective '{spec.name}' goal=target needs a target")
         tol = spec.tol if spec.tol and spec.tol > 0 else 1.0
-        return math.exp(-0.5 * ((value - spec.target) / tol) ** 2)
+        z = (value - spec.target) / tol
+        try:
+            return math.exp(-0.5 * z * z)
+        except OverflowError:      # |z| so large the square overflows -> tail is 0
+            return 0.0
 
     lo = 0.0 if spec.low is None else spec.low
     hi = 1.0 if spec.high is None else spec.high
@@ -62,8 +96,31 @@ class RewardFunction:
         self.jaqpot = jaqpot          # optional JaqpotOracle (source='jaqpot')
         self.rag_store = rag_store    # optional MoleculeStore (source='rag', Stage-3 homing)
         self.scaffold_set = scaffold_set  # optional ScaffoldSet (source='scaffold')
-        self._total_weight = sum(o.weight for o in rl_config.objectives) or 1.0
+        # Active objectives = everything NOT report_only. The reward denominator is
+        # their summed weight — never fabricated (no silent fallback to 1.0). A config
+        # with zero active weight is a diagnostics-only config: evaluate() works and
+        # reports mean_reward=null, but the scoring/training path fails fast.
+        self._active_objectives = [o for o in rl_config.objectives if not o.report_only]
+        self._n_active = len(self._active_objectives)
+        self._total_weight = sum(o.weight for o in self._active_objectives)
         self._elements = set(rl_config.elements_allowed) if rl_config.elements_allowed else None
+
+    _ZERO_ACTIVE_MSG = (
+        "reward config has zero active objective weight (all objectives are report_only "
+        "or carry zero weight); scoring/training requires >=1 active objective with "
+        "positive weight. Use evaluate() for report-only diagnostics.")
+
+    def _combine(self, num: float, den: float, *, require_active: bool):
+        """Fold a per-molecule (numerator, active-denominator) into a reward.
+        require_active=True is the scoring/training path (fail fast on zero active
+        weight); False is the diagnostics path (returns None -> mean_reward null)."""
+        if self._total_weight <= 0:
+            if require_active:
+                raise ValueError(self._ZERO_ACTIVE_MSG)
+            return None
+        if den <= 0:                      # every active term abstained for this molecule
+            return float(self.cfg.invalid_reward)
+        return float(num / den)
 
     # ---- oracle dispatch ----
     def _value(self, obj, smiles: str, mol) -> Optional[float]:
@@ -107,7 +164,10 @@ class RewardFunction:
         return True
 
     # ---- scoring ----
-    def score_one(self, smiles: str) -> RewardBreakdown:
+    def _breakdown(self, smiles: str, *, require_active: bool) -> RewardBreakdown:
+        """Score one molecule. report_only terms are computed for diagnostics but
+        excluded from numerator AND denominator; abstain_on_fail terms drop out of
+        both when their oracle returns None."""
         mol = Chem.MolFromSmiles(smiles) if smiles else None
         if mol is None:
             return RewardBreakdown(reward=self.cfg.invalid_reward, valid=False,
@@ -116,17 +176,26 @@ class RewardFunction:
             return RewardBreakdown(reward=self.cfg.invalid_reward, valid=True,
                                    constraints_ok=False)
 
-        des, raw, total = {}, {}, 0.0
+        des, raw, num, den = {}, {}, 0.0, 0.0
         for obj in self.cfg.objectives:
             v = self._value(obj, smiles, mol)
             d = _desirability(obj, v if v is not None else float('nan'))
             des[obj.name] = d
             if v is not None:
                 raw[obj.name] = v
-            total += obj.weight * d
-        reward = total / self._total_weight
-        return RewardBreakdown(reward=float(reward), valid=True, constraints_ok=True,
+            if obj.report_only:
+                continue
+            if v is None and obj.abstain_on_fail:
+                continue
+            num += obj.weight * d
+            den += obj.weight
+        reward = self._combine(num, den, require_active=require_active)
+        return RewardBreakdown(reward=reward, valid=True, constraints_ok=True,
                                desirabilities=des, raw=raw)
+
+    def score_one(self, smiles: str) -> RewardBreakdown:
+        """Scoring/training entry: fails fast if there are zero active objectives."""
+        return self._breakdown(smiles, require_active=True)
 
     def score_batch(self, smiles_list: List[str]) -> np.ndarray:
         """
@@ -137,6 +206,8 @@ class RewardFunction:
         n = len(smiles_list)
         if n == 0:
             return np.zeros(0, dtype=np.float32)
+        if self._total_weight <= 0:       # scoring/training path: fail fast
+            raise ValueError(self._ZERO_ACTIVE_MSG)
 
         mols = [Chem.MolFromSmiles(s) if s else None for s in smiles_list]
         ok = [m is not None and self._constraints_ok(s, m)
@@ -190,12 +261,17 @@ class RewardFunction:
 
         rewards = np.full(n, self.cfg.invalid_reward, dtype=np.float32)
         for j, i in enumerate(valid_idx):
-            total = 0.0
+            num, den = 0.0, 0.0
             for obj in self.cfg.objectives:
                 v = obj_values[id(obj)][j]
                 d = _desirability(obj, v if v is not None else float('nan'))
-                total += obj.weight * d * obj_ad_factor[id(obj)][j]
-            rewards[i] = total / self._total_weight
+                if obj.report_only:
+                    continue
+                if v is None and obj.abstain_on_fail:
+                    continue
+                num += obj.weight * d * obj_ad_factor[id(obj)][j]
+                den += obj.weight
+            rewards[i] = (num / den) if den > 0 else self.cfg.invalid_reward
         return rewards
 
     @staticmethod
@@ -213,11 +289,17 @@ class RewardFunction:
         return self.score_batch(smiles_list)
 
     def evaluate(self, smiles_list: List[str]) -> Dict[str, float]:
-        """Aggregate diagnostics over a batch (mean reward, validity, per-objective means)."""
-        breakdowns = [self.score_one(s) for s in smiles_list]
+        """Aggregate diagnostics over a batch (mean reward, validity, per-objective means).
+
+        Diagnostics path: an all-report_only config is ALLOWED here and reports
+        ``mean_reward: None`` with ``n_active_objectives: 0`` (never a fabricated
+        denominator). report_only terms still appear as des_/raw_."""
+        breakdowns = [self._breakdown(s, require_active=False) for s in smiles_list]
         n = max(len(breakdowns), 1)
         out = {
-            'mean_reward': float(np.mean([b.reward for b in breakdowns])),
+            'mean_reward': (float(np.mean([b.reward for b in breakdowns]))
+                            if (self._total_weight > 0 and breakdowns) else None),
+            'n_active_objectives': self._n_active,
             'validity': sum(b.valid for b in breakdowns) / n,
             'constraints_ok': sum(b.constraints_ok for b in breakdowns) / n,
         }

@@ -26,6 +26,12 @@ def parse_args():
     p.add_argument('--summary', type=int, nargs='*', default=[],
                    help='Model IDs to print a detailed summary for')
     p.add_argument('--out', default=None, help='Optional CSV path for the shared-model list')
+    p.add_argument('--search-query', default='',
+                   help="Keyword(s) for the public search_models() sweep (blank = all public models)")
+    p.add_argument('--search-size', type=int, default=100,
+                   help='Public-search page size')
+    p.add_argument('--no-search', action='store_true',
+                   help='Skip the public search_models() sweep (only list org-shared models)')
     return p.parse_args()
 
 
@@ -33,6 +39,50 @@ def _attr(o, name, default=None):
     if isinstance(o, dict):
         return o.get(name, default)
     return getattr(o, name, default)
+
+
+def _search_public_models(cli, query, page_size):
+    """
+    Sweep public models via search_models(), bypassing the SDK's pydantic layer.
+
+    JaqpotApiClient.search_models() calls response.data.to_dict(), which builds
+    ModelSummary objects; ModelSummary caps `description` at 50k chars and raises
+    ValidationError on QSAR-Toolbox catalogue entries -> ~130 public models are
+    hidden. We call ModelApi.search_models_without_preload_content() and parse the
+    RAW JSON instead, so long descriptions never trip validation.
+
+    Returns (rows, warnings). Each row: {id, type, name}.
+    """
+    import json
+    from jaqpot_api_client.api.model_api import ModelApi
+
+    model_api = ModelApi(cli.http_client)
+    rows, warnings, seen = [], [], set()
+    page = 0
+    while True:
+        try:
+            resp = model_api.search_models_without_preload_content(
+                query=query, page=page, size=page_size)
+        except Exception as e:
+            warnings.append(f'search page {page} failed: {type(e).__name__}: {str(e)[:150]}')
+            break
+        try:
+            data = json.loads(resp.data)
+        except Exception as e:
+            warnings.append(f'search page {page} JSON parse failed: {type(e).__name__}')
+            break
+        content = data.get('content') or []
+        for m in content:
+            mid = m.get('id')
+            if mid in seen:
+                continue
+            seen.add(mid)
+            rows.append({'id': mid, 'type': str(m.get('type')), 'name': m.get('name')})
+        total_pages = data.get('totalPages')
+        page += 1
+        if not content or total_pages is None or page >= total_pages:
+            break
+    return rows, warnings
 
 
 def main():
@@ -56,6 +106,22 @@ def main():
         # SDK pydantic validation can choke on very long descriptions (QSAR-Toolbox models).
         print(f'  ERROR listing shared models: {type(e).__name__}: {str(e)[:200]}')
         print('  (tip: some QSAR-Toolbox catalog models exceed the SDK description limit)')
+
+    # Public models via search_models() — the ~130 models get_shared_models() misses.
+    if not args.no_search:
+        print('\n=== Public (search) models ===')
+        try:
+            pub_rows, warnings = _search_public_models(cli, args.search_query, args.search_size)
+            shared_ids = {r['id'] for r in rows}
+            new_rows = [r for r in pub_rows if r['id'] not in shared_ids]
+            for r in pub_rows:
+                print(f"  {str(r['id']):>6}  {r['type']:<16}  {r['name']}")
+            for w in warnings:
+                print(f'  WARN: {w}')
+            print(f'  ({len(pub_rows)} public models; {len(new_rows)} not already in shared)')
+            rows.extend(new_rows)   # merge into the CSV output, de-duplicated by id
+        except Exception as e:
+            print(f'  ERROR in public search: {type(e).__name__}: {str(e)[:200]}')
 
     for mid in args.summary:
         print(f'\n=== Model {mid} ===')

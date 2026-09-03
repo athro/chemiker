@@ -13,10 +13,14 @@ via a configurable output_key (dotted paths into jaqpotMetadata supported, e.g.
 
 Jaqpot is OPTIONAL: SDK imports are lazy; a client can be injected for testing.
 
-NOTE: QSAR-Toolbox GUID models (VEGA etc.) are server-side integrations — they are
-neither downloadable nor (currently) predictable: the qsartoolbox_*_predict_sync
-endpoints fail server-side for all models/molecules. Only regular (ONNX/torch)
-model IDs work here.
+NOTE: QSAR-Toolbox GUID models (VEGA etc.) are server-side integrations: they are
+not downloadable (no local ONNX), so they run online-only. Contrary to an earlier
+note here, the qsartoolbox_*_predict_sync endpoints DO work today (verified
+2026-09-03; e.g. the VEGA Bee acute toxicity KNN-IRFMN model returns predictions
+with a domain flag and reliability class). They are slow and hard-rate-limited
+(tens of seconds/molecule, one per call, HTTP 429) — suitable as a final-gate or
+distillation-target oracle, not for the inline RL loop. Regular (ONNX/torch) model
+IDs remain the fast local path.
 """
 
 import logging

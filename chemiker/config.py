@@ -6,7 +6,9 @@ Pydantic-based, YAML-driven configuration for all chemiker components.
 from pathlib import Path
 from typing import Dict, List, Optional, Any
 import yaml
-from pydantic import BaseModel, Field, field_validator
+import math
+
+from pydantic import BaseModel, Field, field_validator, model_validator
 from loguru import logger
 import sys
 
@@ -310,12 +312,28 @@ class ObjectiveSpec(BaseModel):
     """A soft objective optimized by the RL reward (mapped to a [0,1] desirability)."""
     name: str
     source: str = 'rdkit'            # rdkit | jaqpot | qsartoolbox
-    goal: str = 'maximize'           # maximize | minimize | target
+    goal: str = 'maximize'           # maximize | minimize | target | sigmoid | band
     target: Optional[float] = None   # for goal=target
-    low: Optional[float] = None      # desirability lower bound (maximize/minimize)
-    high: Optional[float] = None     # desirability upper bound (maximize/minimize)
+    low: Optional[float] = None      # maximize/minimize ramp lower bound; band lower edge
+    high: Optional[float] = None     # maximize/minimize ramp upper bound; band upper edge
     tol: float = 1.0                 # Gaussian width for goal=target
+    # goal=sigmoid (one-sided soft threshold desirability, NOT a probability):
+    #   desirability = logistic(+/-(x - midpoint)/width), sign from `direction`.
+    direction: Optional[str] = None  # 'increasing' | 'decreasing' (REQUIRED for sigmoid)
+    midpoint: Optional[float] = None # x at which desirability = 0.5 (REQUIRED for sigmoid)
+    width: Optional[float] = None    # transition width > 0 (REQUIRED for sigmoid)
+    # goal=band (two-sided band desirability, NOT a probability):
+    #   logistic((x-low)/edge_width) * logistic((high-x)/edge_width); needs low, high>low.
+    edge_width: Optional[float] = None  # edge transition width > 0 (REQUIRED for band)
     weight: float = 1.0
+    # report_only: computed and emitted as des_/raw_ diagnostics by evaluate(), but
+    # EXCLUDED from both the weighted numerator AND the active-weight denominator.
+    report_only: bool = False
+    # abstain_on_fail: when the oracle cannot produce a value (None), drop this term
+    # from BOTH numerator and denominator FOR THAT MOLECULE instead of scoring it 0,
+    # so one failing oracle does not collapse the whole reward. Default off preserves
+    # the historical (None -> desirability 0, still counted) behaviour.
+    abstain_on_fail: bool = False
     model_id: Optional[str] = None   # for source=jaqpot
     input_key: Optional[str] = None  # jaqpot input feature name (default 'SMILES')
     output_key: Optional[str] = None # jaqpot prediction field to read (default: first numeric)
@@ -350,9 +368,50 @@ class ObjectiveSpec(BaseModel):
     @field_validator('goal')
     @classmethod
     def _check_goal(cls, v):
-        if v not in ('maximize', 'minimize', 'target'):
-            raise ValueError("goal must be 'maximize', 'minimize', or 'target'")
+        allowed = ('maximize', 'minimize', 'target', 'sigmoid', 'band')
+        if v not in allowed:
+            raise ValueError(f"goal must be one of {allowed}")
         return v
+
+    @field_validator('weight')
+    @classmethod
+    def _check_weight(cls, v):
+        if v is None or not math.isfinite(v):
+            raise ValueError('weight must be a finite number')
+        if v < 0:
+            raise ValueError('weight must be >= 0 (negative weights are rejected)')
+        return v
+
+    @model_validator(mode='after')
+    def _check_shape_params(self):
+        """Fail fast on the binding sigmoid/band schema (blueprint 5.1c) — every
+        required field present, finite, and within its constraint. No silent defaults."""
+        if self.goal == 'sigmoid':
+            if self.direction not in ('increasing', 'decreasing'):
+                raise ValueError(
+                    f"objective '{self.name}' goal=sigmoid requires "
+                    "direction ('increasing' | 'decreasing')")
+            if self.midpoint is None or not math.isfinite(self.midpoint):
+                raise ValueError(
+                    f"objective '{self.name}' goal=sigmoid requires a finite midpoint")
+            if self.width is None or not math.isfinite(self.width) or self.width <= 0:
+                raise ValueError(
+                    f"objective '{self.name}' goal=sigmoid requires width > 0 (finite)")
+        elif self.goal == 'band':
+            if self.low is None or not math.isfinite(self.low):
+                raise ValueError(
+                    f"objective '{self.name}' goal=band requires a finite low")
+            if self.high is None or not math.isfinite(self.high):
+                raise ValueError(
+                    f"objective '{self.name}' goal=band requires a finite high")
+            if self.high <= self.low:
+                raise ValueError(
+                    f"objective '{self.name}' goal=band requires high > low")
+            if self.edge_width is None or not math.isfinite(self.edge_width) \
+                    or self.edge_width <= 0:
+                raise ValueError(
+                    f"objective '{self.name}' goal=band requires edge_width > 0 (finite)")
+        return self
 
     @field_validator('ad')
     @classmethod

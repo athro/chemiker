@@ -41,12 +41,78 @@ def _load_sascorer():
         return None
 
 
+def largest_conjugated_system(mol: Chem.Mol) -> float:
+    """
+    Size (atom count) of the largest connected system of conjugated bonds.
+
+    Union-find over every bond whose ``GetIsConjugated()`` is True; the returned
+    value is the number of atoms in the biggest resulting component (0 when the
+    molecule has no conjugated bond). This is the descriptor that actually tracks
+    a chromophore's extent: octinoxate 12, biphenyl 12, benzene 6, hexane 0, and
+    avobenzone 9 — the sp3 methylene of the beta-diketone SPLITS the system.
+    """
+    n = mol.GetNumAtoms()
+    if n == 0:
+        return 0.0
+    parent = list(range(n))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    in_system = [False] * n
+    for bond in mol.GetBonds():
+        if bond.GetIsConjugated():
+            i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+            union(i, j)
+            in_system[i] = True
+            in_system[j] = True
+
+    sizes: Dict[int, int] = {}
+    for a in range(n):
+        if in_system[a]:
+            r = find(a)
+            sizes[r] = sizes.get(r, 0) + 1
+    return float(max(sizes.values())) if sizes else 0.0
+
+
+def num_conjugated_bonds(mol: Chem.Mol) -> float:
+    """Count of bonds flagged conjugated by RDKit."""
+    return float(sum(1 for b in mol.GetBonds() if b.GetIsConjugated()))
+
+
+def frac_conjugated_bonds(mol: Chem.Mol) -> float:
+    """Fraction of bonds that are conjugated (0 when the molecule has no bonds)."""
+    nb = mol.GetNumBonds()
+    if nb == 0:
+        return 0.0
+    return num_conjugated_bonds(mol) / nb
+
+
+def frac_aromatic_atoms(mol: Chem.Mol) -> float:
+    """Fraction of atoms that are aromatic (0 when the molecule has no atoms)."""
+    n = mol.GetNumAtoms()
+    if n == 0:
+        return 0.0
+    return float(sum(1 for a in mol.GetAtoms() if a.GetIsAromatic())) / n
+
+
 class RDKitOracle(BaseOracle):
     """Local, fast properties from RDKit. The dependency-free default oracle."""
 
     def __init__(self):
         self._sa = _load_sascorer()
-        self._funcs = {
+        # 13 hand-written aliases (short, back-compatible names). These are kept
+        # ON TOP of the auto-registered RDKit descriptor list below, so existing
+        # objective names never change meaning.
+        hand_written = {
             'qed': QED.qed,
             'logp': Crippen.MolLogP,
             'molecular_weight': Descriptors.MolWt,
@@ -61,7 +127,24 @@ class RDKitOracle(BaseOracle):
             'num_heavy_atoms': lambda m: m.GetNumHeavyAtoms(),
         }
         if self._sa is not None:
-            self._funcs['sa'] = self._sa
+            hand_written['sa'] = self._sa
+
+        # Auto-register the entire RDKit descriptor catalogue (MolMR, all fr_*
+        # fragment counts, NumRadicalElectrons, NumHeteroatoms, VSA families, ...).
+        # Descriptors._descList is a list of (name, fn) pairs, fn taking a Mol.
+        auto = {name: fn for name, fn in Descriptors._descList}
+
+        # Conjugation / aromaticity helpers (chromophore-extent descriptors).
+        extra = {
+            'largest_conjugated_system': largest_conjugated_system,
+            'num_conjugated_bonds': num_conjugated_bonds,
+            'frac_conjugated_bonds': frac_conjugated_bonds,
+            'frac_aromatic_atoms': frac_aromatic_atoms,
+        }
+
+        # Precedence: auto (base) < hand-written aliases < conjugation helpers.
+        # Hand-written names win over any colliding auto name (e.g. 'qed').
+        self._funcs = {**auto, **hand_written, **extra}
 
     def supports(self, name: str) -> bool:
         return name in self._funcs
