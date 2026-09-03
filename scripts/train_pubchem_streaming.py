@@ -140,6 +140,10 @@ def _install_term_handler():
 # built once per process via the Pool initializer (fork-friendly on Linux).
 # ---------------------------------------------------------------------------
 _PROC: dict = {}
+# Path to a FROZEN SMILES vocab artifact (B3). Set in main() BEFORE the worker pool
+# forks, so every _init_proc worker loads EXACTLY this vocab -- otherwise workers build
+# the default 52-token vocab and would silently reject the extended chemistry.
+_FROZEN_SMILES_VOCAB: 'str | None' = None
 
 
 #: Attrition tally keys reported per round + summed over the run (Pi-2).
@@ -160,6 +164,9 @@ def _init_proc(validate, std_kwargs, max_token_len):
         calculate_properties=False, standardizer_kwargs=std_kwargs,
     )
     tok = _get_tok('smiles', canonical=True, isomeric=True)
+    if _FROZEN_SMILES_VOCAB:                 # B3: workers load the SAME frozen vocab
+        from chemiker.tokenizers.base import Vocabulary
+        tok.vocabulary = Vocabulary.load(_FROZEN_SMILES_VOCAB)
     _PROC['tok'] = tok
     _PROC['mtl'] = max_token_len
     _PROC['unk_id'] = tok.vocabulary.unk_id
@@ -394,6 +401,10 @@ def parse_args():
     p.add_argument('--output', default='checkpoints/pubchem_streaming.pt')
     p.add_argument('--samples-out', default='checkpoints/streaming_samples.txt')
     p.add_argument('--resume', default=None, help='Checkpoint to continue from')
+    p.add_argument('--vocab', default=None,
+                   help='FROZEN append-only SMILES vocab .json (B3). Loaded into the '
+                        'main tokenizer AND every worker (else workers build the default '
+                        '52-token vocab and silently reject extended chemistry).')
     return p.parse_args()
 
 
@@ -467,6 +478,19 @@ def main():
                     f'from {args.selfies_corpus}.vocab.json | corpus={args.selfies_corpus}')
     else:
         tokenizer = get_tokenizer('smiles', canonical=True, isomeric=True)
+        if args.vocab:
+            # B3: load the FROZEN append-only vocab into the MAIN tokenizer AND publish
+            # its path to the worker pool (module global inherited across fork), so the
+            # main process and every _init_proc worker use byte-identical ids. Record
+            # the SHA-256 for provenance (must match the artifact recorded at freeze).
+            import hashlib as _hashlib
+            from chemiker.tokenizers.base import Vocabulary
+            global _FROZEN_SMILES_VOCAB
+            _FROZEN_SMILES_VOCAB = args.vocab
+            tokenizer.vocabulary = Vocabulary.load(args.vocab)
+            _vsha = _hashlib.sha256(open(args.vocab, 'rb').read()).hexdigest()
+            logger.info(f'SMILES: frozen vocab loaded ({len(tokenizer.vocabulary)} tokens) '
+                        f'from {args.vocab} | sha256={_vsha}')
     preprocessor = MolecularDataPreprocessor(use_selfies=False, augment_smiles=False)
 
     # Data policy. Stage-1 (generic chemical language) uses --no-validate so no
