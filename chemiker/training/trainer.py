@@ -5,7 +5,8 @@ Supports pretraining, fine-tuning, mixed precision, gradient clipping,
 and a callback system.
 """
 
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
+import math
 import time
 
 import torch
@@ -17,6 +18,55 @@ from loguru import logger
 from chemiker.config import TrainingConfig
 from chemiker.models.base import BaseGenerator
 from chemiker.training.callbacks import BaseCallback, LoggingCallback
+
+VALID_LR_SCHEDULES = ('flat', 'cosine', 'linear')
+
+
+def build_lr_lambda(warmup_steps: int, schedule: str = 'flat',
+                    decay_steps: int = 0, min_ratio: float = 0.0) -> Callable[[int], float]:
+    """Return a pure ``step -> LR multiplier`` for :class:`~torch.optim.lr_scheduler.LambdaLR`.
+
+    Contract (B1; ``base_lr`` = the optimizer LR, so the multiplier is a fraction of it):
+      * ``step < warmup_steps``: linear warmup ``step/warmup_steps`` (0 at step 0, 1 at
+        the warmup boundary).
+      * ``step >= warmup_steps``:
+          - ``flat`` (or ``decay_steps <= 0``): constant ``1.0`` (today's behaviour).
+          - ``cosine``: ``min_ratio + (1-min_ratio)*0.5*(1+cos(pi*p))``
+          - ``linear``: ``1 - (1-min_ratio)*p``
+        where ``p = clamp((step-warmup)/decay_steps, 0, 1)`` -- so the multiplier is
+        ``1.0`` at the warmup boundary, ``min_ratio`` at ``warmup+decay_steps``, and is
+        HELD at the ``min_ratio`` floor beyond that (never negative, never > 1).
+
+    Validates its arguments so a bad CLI/config value fails loud at construction.
+    """
+    warmup_steps = int(warmup_steps)
+    decay_steps = int(decay_steps)
+    if schedule not in VALID_LR_SCHEDULES:
+        raise ValueError(f'lr_schedule {schedule!r} not in {VALID_LR_SCHEDULES}')
+    if warmup_steps < 0:
+        raise ValueError(f'warmup_steps must be >= 0, got {warmup_steps}')
+    if decay_steps < 0:
+        raise ValueError(f'lr_decay_steps must be >= 0, got {decay_steps}')
+    if not (0.0 <= min_ratio <= 1.0):
+        raise ValueError(f'lr_min_ratio must be in [0,1], got {min_ratio}')
+
+    decaying = schedule in ('cosine', 'linear') and decay_steps > 0
+
+    def lr_lambda(step: int) -> float:
+        if step < warmup_steps:
+            return step / max(1, warmup_steps)
+        if not decaying:
+            return 1.0
+        p = (step - warmup_steps) / decay_steps
+        if p >= 1.0:
+            return min_ratio
+        if p <= 0.0:
+            return 1.0
+        if schedule == 'cosine':
+            return min_ratio + (1.0 - min_ratio) * 0.5 * (1.0 + math.cos(math.pi * p))
+        return 1.0 - (1.0 - min_ratio) * p          # linear
+
+    return lr_lambda
 
 
 class Trainer:
@@ -55,12 +105,17 @@ class Trainer:
             weight_decay=self.config.weight_decay,
         )
 
-        if self.config.warmup_steps > 0:
-            def lr_lambda(step):
-                if step < self.config.warmup_steps:
-                    return step / max(1, self.config.warmup_steps)
-                return 1.0
-            self.scheduler = torch.optim.lr_scheduler.LambdaLR(self.optimizer, lr_lambda)
+        schedule = getattr(self.config, 'lr_schedule', 'flat')
+        decay_steps = int(getattr(self.config, 'lr_decay_steps', 0))
+        min_ratio = float(getattr(self.config, 'lr_min_ratio', 0.0))
+        needs_decay = schedule in ('cosine', 'linear') and decay_steps > 0
+        # Exact back-compat: with warmup and a flat schedule this is the old
+        # warmup-then-1.0 curve; with neither warmup nor decay there is NO scheduler
+        # (constant LR), byte-identical to before.
+        if self.config.warmup_steps > 0 or needs_decay:
+            self.scheduler = torch.optim.lr_scheduler.LambdaLR(
+                self.optimizer,
+                build_lr_lambda(self.config.warmup_steps, schedule, decay_steps, min_ratio))
         else:
             self.scheduler = None
 

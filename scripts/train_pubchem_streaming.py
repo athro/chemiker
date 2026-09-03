@@ -338,6 +338,16 @@ def parse_args():
                    help='LR linear-warmup steps, then flat (no decay). Historically '
                         'a fixed 200; for a long run set ~1-2%% of expected optimiser '
                         'steps (Pi-4). Default 200 preserves prior behaviour.')
+    p.add_argument('--lr-decay', choices=['none', 'cosine', 'linear'], default='none',
+                   help='LR schedule AFTER warmup (B1). none=flat (default, no '
+                        'regression); cosine/linear decay 1.0 -> --lr-min-ratio over '
+                        '--lr-decay-steps optimiser steps, then hold the floor.')
+    p.add_argument('--lr-decay-steps', type=int, default=0,
+                   help='Optimiser-step horizon for the decay (after warmup). Compute '
+                        'from the SELECTED global batch x measured accepted rows, NOT '
+                        'raw chunk size. Required (>0) when --lr-decay != none.')
+    p.add_argument('--lr-min-ratio', type=float, default=0.0,
+                   help='LR floor as a fraction of --lr at the end of decay (e.g. 0.1).')
     p.add_argument('--num-workers', type=int, default=1,
                    help='CPU processes for per-round data prep (standardise+tokenise). '
                         '1 = single-threaded (legacy path).')
@@ -592,13 +602,22 @@ def main():
                     f'{args.batch_size // n_dev}/GPU.')
 
     # --- trainer ---
+    lr_schedule = 'flat' if args.lr_decay == 'none' else args.lr_decay
+    if lr_schedule != 'flat' and args.lr_decay_steps <= 0:
+        p_err = f'--lr-decay {args.lr_decay} requires --lr-decay-steps > 0'
+        raise SystemExit(p_err)
     training_config = TrainingConfig(
         epochs=args.epochs_per_round, learning_rate=args.lr,
         batch_size=args.batch_size, gradient_clip=1.0, use_amp=args.amp,
         warmup_steps=args.warmup_steps, log_every_n_steps=200,
+        lr_schedule=lr_schedule, lr_decay_steps=args.lr_decay_steps,
+        lr_min_ratio=args.lr_min_ratio,
     )
+    _decay_desc = ('flat, no decay' if lr_schedule == 'flat'
+                   else f'{lr_schedule} decay over {args.lr_decay_steps} steps '
+                        f'-> floor {args.lr_min_ratio}x')
     logger.info(f'Runtime policy: AMP={args.amp} (fp32 fallback), '
-                f'warmup_steps={args.warmup_steps}, lr={args.lr} (flat, no decay).')
+                f'warmup_steps={args.warmup_steps}, lr={args.lr} ({_decay_desc}).')
     cb = RoundEpochLogger(log_every_n_steps=200)
     trainer = Trainer(config=training_config, callbacks=[cb])
     trainer.data_parallel = args.data_parallel

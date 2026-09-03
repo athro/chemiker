@@ -441,6 +441,12 @@ class TrainingConfig(BaseModel):
     checkpoint_dir: str = './checkpoints'
     log_every_n_steps: int = 100
     eval_every_n_steps: int = 500
+    # LR schedule after warmup (B1). 'flat' = today's behaviour (constant after
+    # warmup, no regression). 'cosine'/'linear' decay from 1.0 toward lr_min_ratio
+    # over lr_decay_steps optimizer steps AFTER warmup, then hold the floor.
+    lr_schedule: str = 'flat'            # 'flat' | 'cosine' | 'linear'
+    lr_decay_steps: int = 0              # horizon (optimizer steps) after warmup; 0 = no decay
+    lr_min_ratio: float = 0.0           # LR floor as a fraction of the base LR
 
 
 # ============================================================================
