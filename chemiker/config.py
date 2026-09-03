@@ -447,6 +447,7 @@ class TrainingConfig(BaseModel):
     lr_schedule: str = 'flat'            # 'flat' | 'cosine' | 'linear'
     lr_decay_steps: int = 0              # horizon (optimizer steps) after warmup; 0 = no decay
     lr_min_ratio: float = 0.0           # LR floor as a fraction of the base LR
+    max_updates: int = 0                 # HARD optimizer-step cap (0 = off); stops mid-epoch
 
 
 # ============================================================================

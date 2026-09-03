@@ -162,6 +162,21 @@ def _empty_attr():
     return {k: 0 for k in _ATTR_KEYS}
 
 
+def validate_holdout(holdout, val_seed, val_size, source, expected_ids):
+    """Validate a LOADED holdout against the run args + the deterministic id draw
+    (Gate-3 #3): seed/size/source must match AND the stored ids must equal the ids the
+    (val_seed, val_size) draw re-derives (tamper/staleness detection). Returns the dict
+    or raises SystemExit."""
+    for k, want in (('val_seed', val_seed), ('val_size', val_size), ('source', source)):
+        if holdout.get(k) != want:
+            raise SystemExit(f'Holdout {k}={holdout.get(k)!r} != run {want!r} -- refusing '
+                             f'(unexpected/wrong holdout for this run).')
+    if set(holdout.get('ids', [])) != set(expected_ids):
+        raise SystemExit(f'Holdout ids != the deterministic (seed={val_seed}, size='
+                         f'{val_size}) draw -- TAMPERED/stale holdout, refusing.')
+    return holdout
+
+
 def _init_proc(validate, std_kwargs, max_token_len):
     from chemiker.data.loaders import SmilesFileLoader as _Loader
     from chemiker.tokenizers import get_tokenizer as _get_tok
@@ -432,6 +447,16 @@ def parse_args():
                         'best/patience+global_step); identity-verified, holdout NOT redrawn.')
     p.add_argument('--force', action='store_true',
                    help='overwrite pre-existing output targets (bypass collision preflight)')
+    p.add_argument('--assert-params', type=int, default=0,
+                   help='fail-fast unless the built model has EXACTLY this many parameters '
+                        '(Gate-3 #1: guards against training the wrong-size default model).')
+    p.add_argument('--expect-corpus-sha256', default=None)
+    p.add_argument('--expect-index-sha256', default=None)
+    p.add_argument('--expect-vocab-sha256', default=None)
+    p.add_argument('--expect-script-sha256', default=None,
+                   help='trusted SHA-256 to VERIFY (not just compute) at launch; mismatch aborts.')
+    p.add_argument('--min-free-gb', type=float, default=0.0,
+                   help='fail-fast if the output volume has less than this free (0=off).')
     p.add_argument('--max-updates', type=int, default=0,
                    help='HARD optimizer-step cap (B2/Gate-3): stop when global_step >= '
                         'this. 0 = no cap.')
@@ -486,6 +511,59 @@ def main():
     torch.manual_seed(args.seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(args.seed)
+
+    # ---- Gate-3 launch preflight: BEFORE model build + ANY output mutation (#2/#3) ----
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _resuming = bool(args.resume or args.resume_bundle)
+    _targets = [out, out.with_suffix('.best.pt'), out.with_suffix('.bundle.pt'),
+                out.with_suffix('.vocab.json')]
+    if args.record_sampled:
+        _targets.append(Path(args.record_sampled))
+    if args.samples_out:
+        _targets.append(Path(args.samples_out))          # samples included in collision (#2)
+    if not _resuming and not args.force:
+        _clash = [str(p) for p in _targets if p.exists()]
+        if _clash:
+            raise SystemExit('Output collision (use --force / --resume / --resume-bundle): '
+                             + ', '.join(_clash))
+    # ATOMIC run lock (O_CREAT|O_EXCL) -- not check-then-write (#2).
+    _lock = str(out) + '.lock'
+    try:
+        _lfd = os.open(_lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        os.write(_lfd, f'pid={os.getpid()}\n'.encode())
+        os.close(_lfd)
+    except FileExistsError:
+        raise SystemExit(f'Run lock present ({_lock}); another run may be writing this '
+                         f'output. Remove it only if no run is active.')
+    import atexit as _atexit
+    _atexit.register(lambda: os.path.exists(_lock) and os.remove(_lock))
+    # VERIFY trusted hashes (not merely compute) (#2/#6).
+    from chemiker.training.checkpoint import sha256_file as _sha256_file
+    def _verify_sha(path, expected, label):
+        if not expected:
+            return
+        got = _sha256_file(path)
+        if got != expected:
+            raise SystemExit(f'{label} SHA-256 mismatch: got {got} != expected {expected}')
+        logger.info(f'{label} SHA-256 verified: {got}')
+    _verify_sha(args.file, args.expect_corpus_sha256, 'corpus')
+    _verify_sha(str(args.file) + '.idx.npy', args.expect_index_sha256, 'index')
+    if args.vocab:
+        _verify_sha(args.vocab, args.expect_vocab_sha256, 'vocab')
+    _verify_sha(os.path.abspath(__file__), args.expect_script_sha256, 'script')
+    # free space + load snapshot.
+    if args.min_free_gb > 0:
+        import shutil as _shutil
+        _free_gb = _shutil.disk_usage(out.parent).free / 1e9
+        if _free_gb < args.min_free_gb:
+            raise SystemExit(f'Free space {_free_gb:.1f} GB < required {args.min_free_gb} GB '
+                             f'at {out.parent}.')
+        logger.info(f'Free space OK: {_free_gb:.1f} GB at {out.parent}')
+    try:
+        logger.info(f'Preflight loadavg={tuple(round(x,2) for x in os.getloadavg())}')
+    except OSError:
+        pass
 
     logger.info('=' * 60)
     logger.info('Chemiker — streaming/resampled training')
@@ -557,7 +635,13 @@ def main():
         model = get_model(args.model, model_config, tokenizer)
     logger.info(f'Model: {args.model} | Parameters: {model.num_parameters:,} '
                 f'({model.num_trainable_parameters:,} trainable) | '
-                f'max_seq_length={max_length} | vocab={tokenizer.vocab_size}')
+                f'max_seq_length={max_length} | vocab={tokenizer.vocab_size} | '
+                f'hidden={args.hidden_dim} layers={args.num_layers} heads={args.num_heads}')
+    if args.assert_params and model.num_parameters != args.assert_params:
+        raise SystemExit(
+            f'--assert-params {args.assert_params:,} != built model {model.num_parameters:,} '
+            f'(hidden={args.hidden_dim}/layers={args.num_layers}/heads={args.num_heads}, '
+            f'vocab={tokenizer.vocab_size}, max_seq={max_length}). Wrong architecture — refusing.')
 
     # For SELFIES the corpus/index is the FIXED pre-encoded subset, not --file.
     if repr_name == 'selfies':
@@ -595,32 +679,51 @@ def main():
     logger.info(f'Index: {len(train_index):,} molecules | source={train_source} | '
                 f'data-prep workers={args.num_workers}')
 
-    # --- validation set ---
+    # --- validation set: LOAD-OR-DRAW (Gate-3 #3) ---
     val_seed = args.val_seed if args.val_seed is not None else args.seed
     val_exclude_ids = None
     if args.val_holdout and repr_name != 'selfies':
-        # TRULY held-out validation (Pi-3b): draw val ids from the SAME index the
-        # training rounds sample, persist them, and exclude them from every round
-        # so val molecules can never leak into training. Reported overlap -> 0.
-        logger.info(f'Held-out validation: drawing {args.val_size} ids '
-                    f'(seed={val_seed}) from the corpus index ...')
-        val_pairs = train_index.sample(args.val_size, seed=val_seed)
-        val_exclude_ids = {i for (_s, i) in val_pairs if i is not None}
-        val_data, _val_attr = proc_pairs_pool(
-            val_pairs, args.max_token_len, validate, std_kwargs, args.num_workers)
-        holdout = {
-            'val_seed': val_seed, 'val_size': args.val_size,
-            'n_drawn': len(val_pairs), 'n_ids': len(val_exclude_ids),
-            'n_processed': len(val_data),
-            'ids': sorted(val_exclude_ids),
-            'smiles': [p.smiles for p in val_data],
-            'source': str(train_source),
-        }
-        atomic_save(args.val_holdout,
-                    lambda t: Path(t).write_text(json.dumps(holdout)))
-        logger.info(f'Held-out val: {len(val_exclude_ids):,} unique ids excluded '
-                    f'from training; {len(val_data):,} val molecules -> '
-                    f'{args.val_holdout}')
+        _hp = Path(args.val_holdout)
+        # The exact val ids are a deterministic function of (val_seed, val_size, index),
+        # so we can re-derive them to VALIDATE an existing holdout (tamper detection).
+        expected_ids = {i for (_s, i) in train_index.sample(args.val_size, seed=val_seed)
+                        if i is not None}
+        if _hp.exists():
+            # LOAD (never rewrite): validate seed/size/source + CONTENT (ids match the
+            # deterministic draw). A fresh run with a MISMATCHED holdout fails; resume
+            # requires it to exist.
+            holdout = validate_holdout(json.loads(_hp.read_text()), val_seed,
+                                       args.val_size, str(train_source), expected_ids)
+            val_exclude_ids = set(holdout['ids'])
+            val_pairs = [(s, None) for s in holdout['smiles']]
+            val_data, _val_attr = proc_pairs_pool(
+                val_pairs, args.max_token_len, validate, std_kwargs, args.num_workers)
+            logger.info(f'Held-out val LOADED (not redrawn): {len(val_exclude_ids):,} ids, '
+                        f'{len(val_data):,} val molecules from {_hp} '
+                        f'(seed/size/source/content validated).')
+        elif _resuming:
+            raise SystemExit(f'--resume: holdout {_hp} is missing — refusing to redraw a '
+                             f'DIFFERENT validation set on resume.')
+        else:
+            logger.info(f'Held-out validation: drawing {args.val_size} ids '
+                        f'(seed={val_seed}) from the corpus index ...')
+            val_pairs = train_index.sample(args.val_size, seed=val_seed)
+            val_exclude_ids = {i for (_s, i) in val_pairs if i is not None}
+            val_data, _val_attr = proc_pairs_pool(
+                val_pairs, args.max_token_len, validate, std_kwargs, args.num_workers)
+            holdout = {
+                'val_seed': val_seed, 'val_size': args.val_size,
+                'n_drawn': len(val_pairs), 'n_ids': len(val_exclude_ids),
+                'n_processed': len(val_data),
+                'ids': sorted(val_exclude_ids),
+                'smiles': [p.smiles for p in val_data],
+                'source': str(train_source),
+            }
+            atomic_save(args.val_holdout,
+                        lambda t: Path(t).write_text(json.dumps(holdout)))
+            logger.info(f'Held-out val: {len(val_exclude_ids):,} unique ids excluded '
+                        f'from training; {len(val_data):,} val molecules -> '
+                        f'{args.val_holdout}')
     else:
         logger.info(f'Building fixed validation set ({args.val_size}, seed={val_seed}) '
                     f'[legacy: no train exclusion] ...')
@@ -669,7 +772,7 @@ def main():
         batch_size=args.batch_size, gradient_clip=1.0, use_amp=args.amp,
         warmup_steps=args.warmup_steps, log_every_n_steps=200,
         lr_schedule=lr_schedule, lr_decay_steps=args.lr_decay_steps,
-        lr_min_ratio=args.lr_min_ratio,
+        lr_min_ratio=args.lr_min_ratio, max_updates=args.max_updates,
     )
     _decay_desc = ('flat, no decay' if lr_schedule == 'flat'
                    else f'{lr_schedule} decay over {args.lr_decay_steps} steps '
@@ -679,32 +782,6 @@ def main():
     cb = RoundEpochLogger(log_every_n_steps=200)
     trainer = Trainer(config=training_config, callbacks=[cb])
     trainer.data_parallel = args.data_parallel
-
-    out = Path(args.output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    # ---- output-collision + run-lock preflight (Gate-3): a FRESH run must not clobber
-    # any pre-existing target artefact, and only one run may write this output at a time.
-    # NB: the val-holdout is NOT a collision target -- it has load-or-draw semantics
-    # (a pre-existing holdout is reused, never overwritten) and is drawn earlier in main.
-    _targets = [out, out.with_suffix('.best.pt'), out.with_suffix('.bundle.pt'),
-                out.with_suffix('.vocab.json')]
-    if args.record_sampled:
-        _targets.append(Path(args.record_sampled))
-    _resuming = bool(args.resume or args.resume_bundle)
-    if not _resuming and not args.force:
-        _clash = [str(p) for p in _targets if p.exists()]
-        if _clash:
-            raise SystemExit('Output collision (pass --force to overwrite, or --resume/'
-                             '--resume-bundle to continue): ' + ', '.join(_clash))
-    _lock = out.with_suffix('.lock')
-    if _lock.exists():
-        raise SystemExit(f'Run lock present ({_lock}); another run may be writing this '
-                         f'output. Remove it only if no run is active.')
-    import time as _t2
-    _lock.write_text(f'pid={os.getpid()} started={_t2.time()}\n')
-    import atexit as _atexit
-    _atexit.register(lambda: _lock.exists() and _lock.unlink())
 
     best_val = float('inf')
     history = {'train_loss': [], 'val_loss': []}
@@ -785,6 +862,7 @@ def main():
     resume_round0 = 0        # rounds already COMPLETED before this process (B2 resume)
     resume_no_improve = 0
     resume_next_seed = None
+    resume_budget = None
     if args.resume_bundle:
         _b = load_checkpoint_bundle(args.resume_bundle)          # validates format+keys
         verify_identity(_b['identity'], run_identity)            # rejects a changed run
@@ -797,6 +875,7 @@ def main():
         resume_no_improve = int(_st.no_improve)
         resume_next_seed = int(_st.next_seed)
         history = _st.history or history
+        resume_budget = _st.budget or {}
         logger.info(f'B2 RESUME from {args.resume_bundle}: completed_round={resume_round0} '
                     f'global_step={trainer.global_step} best={best_val:.4f} '
                     f'no_improve={resume_no_improve} next_seed={resume_next_seed} '
@@ -808,6 +887,18 @@ def main():
     total_presented = 0
     run_attr = _empty_attr()          # cumulative tokeniser attrition (Pi-2)
     run_val_overlap = 0               # cumulative train/val id overlaps (Pi-3)
+    if resume_budget:
+        # Restart-coherent provenance (Gate-3 #5): restore the cumulative accounting so
+        # presented/distinct/attrition continue exactly (else resume would under-report
+        # and the novelty record would falsely mark pre-restart rows "novel").
+        seen_cids = set(resume_budget.get('seen_cids', []))
+        total_presented = int(resume_budget.get('total_presented', 0))
+        run_val_overlap = int(resume_budget.get('run_val_overlap', 0))
+        for _k, _v in (resume_budget.get('run_attr', {}) or {}).items():
+            if _k in run_attr:
+                run_attr[_k] = int(_v)
+        logger.info(f'B2 RESUME provenance restored: seen_cids={len(seen_cids):,} '
+                    f'total_presented={total_presented:,} val_overlap={run_val_overlap:,}')
 
     # --- Phase-2 provenance/budget knobs (all optional; default OFF) ---
     # ② sampled SeenSet (live record of every drawn compound's InChIKey).
@@ -817,8 +908,14 @@ def main():
     if args.record_sampled:
         # Size the Bloom filter to the budget if one is set, else the corpus size.
         expected = args.max_compounds or len(train_index)
-        sampled_seen = SeenSet(backend='bloom', key='inchikey', expected_n=expected)
         sampled_seen_path = Path(args.record_sampled)
+        if args.resume_bundle and sampled_seen_path.exists():
+            # LOAD the existing novelty record on resume (Gate-3 #5) -- never start empty
+            # + overwrite, which would falsely mark pre-restart training rows "novel".
+            sampled_seen = SeenSet.load(sampled_seen_path)
+            logger.info(f'Recorded-sampled SeenSet LOADED on resume ({sampled_seen_path}).')
+        else:
+            sampled_seen = SeenSet(backend='bloom', key='inchikey', expected_n=expected)
         logger.info(f'Recording sampled compounds -> {sampled_seen_path} '
                     f'(bloom, inchikey, expected_n={expected:,})')
 
@@ -923,7 +1020,13 @@ def main():
                 global_step=trainer.global_step, round_idx=round_idx,
                 next_seed=args.seed + round_idx + 1, best_val=best_val,
                 no_improve=no_improve, history=history,
-                budget={'total_presented': total_presented, 'distinct_seen': len(seen_cids)})
+                # restart-coherent provenance (Gate-3 #5): the EXACT accounting state so a
+                # resume continues presented/distinct/attrition without under-reporting.
+                budget={'total_presented': total_presented,
+                        'distinct_seen': len(seen_cids),
+                        'seen_cids': list(seen_cids),
+                        'run_attr': dict(run_attr),
+                        'run_val_overlap': run_val_overlap})
             save_checkpoint_bundle(bundle_path, model=model, optimizer=trainer.optimizer,
                                    scheduler=trainer.scheduler, scaler=trainer.scaler,
                                    state=tstate, identity=run_identity)

@@ -36,11 +36,11 @@
 2026-09-03 20:35:03.454 | INFO     | __main__:main:980 - per-round val_loss: [2.5516]
 2026-09-03 20:35:03.454 | INFO     | __main__:main:983 - Generating 200 molecules ...
 2026-09-03 20:36:28.044 | INFO     | __main__:main:1000 - Generation wall-clock: 84.59s for 200 samples (model=transformer).
-2026-09-03 20:36:28.044 | INFO     | __main__:main:1005 -   sample: 
+2026-09-03 20:36:28.044 | INFO     | __main__:main:1005 -   sample:
 2026-09-03 20:36:28.044 | INFO     | __main__:main:1005 -   sample: CCC
 2026-09-03 20:36:28.045 | INFO     | __main__:main:1005 -   sample: CCCOCCOC
-2026-09-03 20:36:28.045 | INFO     | __main__:main:1005 -   sample: 
-2026-09-03 20:36:28.045 | INFO     | __main__:main:1005 -   sample: 
+2026-09-03 20:36:28.045 | INFO     | __main__:main:1005 -   sample:
+2026-09-03 20:36:28.045 | INFO     | __main__:main:1005 -   sample:
 2026-09-03 20:36:28.198 | INFO     | chemiker.evaluation.metrics:evaluate_generation:207 - Generation metrics: validity=0.010, uniqueness=1.000, diversity=0.812
 2026-09-03 20:36:28.198 | INFO     | __main__:main:1008 - RESULTS | valid=0.010 uniq=1.000 novel=1.000 div=0.812 MW_mean=81.1
 2026-09-03 20:36:29.326 | INFO     | __main__:main:1021 - PROPERTY-DIST (FCD proxy) | mw: KS=0.960 (p=0.0035) W1=273.593 | logp: KS=0.535 (p=0.43) W1=2.243

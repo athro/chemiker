@@ -184,6 +184,13 @@ class Trainer:
                 metrics={'train_loss': actual_loss},
             )
 
+            # HARD optimizer-step cap (Gate-3 #4): stop EXACTLY at max_updates, mid-epoch,
+            # so the run never overshoots by up to one round's worth of updates.
+            max_updates = int(getattr(self.config, 'max_updates', 0) or 0)
+            if max_updates > 0 and self.global_step >= max_updates:
+                self.should_stop = True
+                break
+
         return total_loss / max(num_batches, 1)
 
     @torch.no_grad()

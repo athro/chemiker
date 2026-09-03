@@ -1,0 +1,50 @@
+2026-09-03 23:58:28.532 | INFO     | __main__:main:564 - Preflight loadavg=(15.15, 8.12, 3.52)
+2026-09-03 23:58:28.533 | INFO     | __main__:main:568 - ============================================================
+2026-09-03 23:58:28.533 | INFO     | __main__:main:569 - Chemiker — streaming/resampled training
+2026-09-03 23:58:28.533 | INFO     | __main__:main:570 - file=/tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/mini.smi
+2026-09-03 23:58:28.533 | INFO     | __main__:main:571 - block=8 rounds x 1 epochs x 1000 mols | epsilon=0.001 | max_rounds=2 | device=cpu
+2026-09-03 23:58:28.533 | INFO     | chemiker.tokenizers.base:load:139 - Loaded vocabulary (128 tokens) from /data/chemiker/data/pubchem_stage1/stage1_smiles_vocab.json
+2026-09-03 23:58:28.533 | INFO     | __main__:main:604 - SMILES: frozen vocab loaded (128 tokens) from /data/chemiker/data/pubchem_stage1/stage1_smiles_vocab.json | sha256=46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96
+2026-09-03 23:58:28.533 | INFO     | __main__:main:618 - Data policy: druglike_filter=False, standardizer={'canonicalize_tautomer': False, 'neutralize_charges': False, 'remove_salts': False, 'keep_largest_fragment': False}
+2026-09-03 23:58:28.578 | INFO     | chemiker.models.transformer:__init__:140 - TransformerGenerator: 3,241,472 parameters, vocab=128, d=256, layers=4, heads=8
+2026-09-03 23:58:28.579 | INFO     | __main__:main:636 - Model: transformer | Parameters: 3,241,472 (3,241,472 trainable) | max_seq_length=192 | vocab=128 | hidden=256 layers=4 heads=8
+2026-09-03 23:58:28.579 | INFO     | __main__:main:671 - Index freshness: fresh=True | idx.npy=True idx.json=True | source=/tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/mini.smi
+2026-09-03 23:58:28.580 | INFO     | __main__:main:679 - Index: 6,000 molecules | source=/tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/mini.smi | data-prep workers=4
+2026-09-03 23:58:28.583 | INFO     | chemiker.tokenizers.base:load:139 - Loaded vocabulary (128 tokens) from /data/chemiker/data/pubchem_stage1/stage1_smiles_vocab.json
+2026-09-03 23:58:28.705 | INFO     | __main__:main:701 - Held-out val LOADED (not redrawn): 300 ids, 300 val molecules from /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/shared.holdout.smi (seed/size/source/content validated).
+2026-09-03 23:58:28.705 | INFO     | __main__:main:735 - Validation molecules: 300 (representation=smiles)
+2026-09-03 23:58:28.705 | INFO     | __main__:main:780 - Runtime policy: AMP=True (fp32 fallback), warmup_steps=200, lr=0.0003 (flat, no decay).
+/home/karwath/dev_new/chemiker/chemiker/training/trainer.py:123: FutureWarning: `torch.cuda.amp.GradScaler(args...)` is deprecated. Please use `torch.amp.GradScaler('cuda', args...)` instead.
+  self.scaler = GradScaler()
+2026-09-03 23:58:29.405 | INFO     | __main__:main:879 - B2 RESUME from /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.bundle.pt: completed_round=1 global_step=15 best=3.8262 no_improve=0 next_seed=2 (holdout NOT redrawn; identity verified).
+2026-09-03 23:58:29.406 | INFO     | __main__:main:900 - B2 RESUME provenance restored: seen_cids=947 total_presented=947 val_overlap=47
+2026-09-03 23:58:29.408 | INFO     | __main__:main:916 - Recorded-sampled SeenSet LOADED on resume (/tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.sampled.pkl).
+2026-09-03 23:58:29.408 | INFO     | __main__:main:919 - Recording sampled compounds -> /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.sampled.pkl (bloom, inchikey, expected_n=6,000)
+2026-09-03 23:58:29.408 | INFO     | __main__:main:1047 - Early stopping: patience=3 (lookback rounds), min_delta=0.001, max_rounds=2, max_updates=0 (0=off), start_round=1
+2026-09-03 23:58:29.408 | INFO     | __main__:do_round:947 - ===== ROUND 2/2 (seed=2) =====
+2026-09-03 23:58:29.413 | INFO     | chemiker.tokenizers.base:load:139 - Loaded vocabulary (128 tokens) from /data/chemiker/data/pubchem_stage1/stage1_smiles_vocab.json
+2026-09-03 23:58:30.160 | INFO     | __main__:do_round:983 - Round 2: 944 molecules loaded | UNIQUE round_distinct=944 new=804 cumulative=1,751 total_presented=1,891
+2026-09-03 23:58:30.160 | INFO     | __main__:do_round:986 - Round 2 attrition: 5.600% of 1,000 raw | parse=0 unk=0 roundtrip=0 toolong=3 empty=0 val_excluded=53 target_excluded=0
+2026-09-03 23:58:30.161 | INFO     | chemiker.training.trainer:train:266 - Starting training: 1 epochs, device=cpu, params=3,241,472
+2026-09-03 23:58:40.061 | INFO     | __main__:on_epoch_end:481 - Round 2 | epoch 1/1 complete | train_loss=3.5488, val_loss=3.1689, epoch_time=9.9003
+2026-09-03 23:58:40.062 | INFO     | chemiker.training.trainer:train:295 - Training complete
+2026-09-03 23:58:40.074 | INFO     | chemiker.models.base:save:82 - Model saved to /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.best.pt.tmp
+2026-09-03 23:58:40.096 | INFO     | chemiker.models.base:save:82 - Model saved to /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.pt.tmp
+2026-09-03 23:58:40.107 | INFO     | chemiker.tokenizers.base:save:129 - Saved vocabulary (128 tokens) to /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.vocab.json.tmp
+2026-09-03 23:58:40.175 | INFO     | __main__:main:1060 - ROUND 2 DONE | val_loss=3.1689 | best=3.1689 | no_improve=0/3 | global_step=30 | checkpoint=/tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.pt
+2026-09-03 23:58:40.175 | INFO     | __main__:main:1081 - Reached max_rounds=2 — stopping.
+2026-09-03 23:58:40.175 | INFO     | __main__:main:1127 - UNIQUE SUMMARY (Stage 1) | rounds=2 | total_presented=1,891 | distinct_compounds_sampled=1,751 (29.183% of corpus)
+2026-09-03 23:58:40.175 | INFO     | __main__:main:1135 - ATTRITION SUMMARY | dropped=109/2,000 (5.4500%) | parse=0 unk=0 roundtrip=0 toolong=9 empty=0
+2026-09-03 23:58:40.175 | INFO     | __main__:main:1141 - VAL OVERLAP (Pi-3) | held-out ids=300 | train draws hitting a val id (excluded)=100 -> zero val molecules entered training.
+2026-09-03 23:58:40.176 | INFO     | __main__:main:1147 - Sampled SeenSet (1,891 InChIKeys) saved -> /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.sampled.pkl
+2026-09-03 23:58:40.176 | INFO     | __main__:main:1150 - Training finished after 2 rounds. best val_loss=3.1689
+2026-09-03 23:58:40.176 | INFO     | __main__:main:1152 - per-round val_loss: [3.1689]
+2026-09-03 23:58:40.176 | INFO     | __main__:main:1155 - Generating 200 molecules ...
+2026-09-04 00:00:06.845 | INFO     | __main__:main:1172 - Generation wall-clock: 86.67s for 200 samples (model=transformer).
+2026-09-04 00:00:07.001 | INFO     | chemiker.evaluation.metrics:evaluate_generation:207 - Generation metrics: validity=0.000, uniqueness=0.000, diversity=0.000
+2026-09-04 00:00:07.002 | INFO     | __main__:main:1180 - RESULTS | valid=0.000 uniq=0.000 novel=0.000 div=0.000 MW_mean=0.0
+2026-09-04 00:00:07.839 | WARNING  | chemiker.evaluation.property_distance:property_distance:85 - property_distance[mw]: too few valid values (gen=0, ref=944) — returning NaN.
+2026-09-04 00:00:08.127 | WARNING  | chemiker.evaluation.property_distance:property_distance:85 - property_distance[logp]: too few valid values (gen=0, ref=944) — returning NaN.
+2026-09-04 00:00:08.128 | INFO     | __main__:main:1193 - PROPERTY-DIST (FCD proxy) | mw: KS=nan (p=nan) W1=nan | logp: KS=nan (p=nan) W1=nan
+2026-09-04 00:00:08.128 | INFO     | __main__:main:1194 - Reusable checkpoint: /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.pt (+ .best.pt, .vocab.json)
+2026-09-04 00:00:08.128 | INFO     | __main__:main:1195 - Load later: scripts/generate.py --checkpoint /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/preflight/p5B.pt
