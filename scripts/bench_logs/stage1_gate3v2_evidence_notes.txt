@@ -1,0 +1,38 @@
+Gate-3 final narrow patch — bounded smoke evidence (mini real-PubChem corpus, frozen 128-vocab)
+==================================================================================
+#1 EXACT-ARCH bounded smoke (arch_smoke.log): 768/14/12, vocab128, seq192, batch384, AMP,
+   CUDA_VISIBLE_DEVICES=0,1,2 (DataParallel 128/GPU). Model Parameters: 99,477,504 (NOT the
+   3,241,472 default). --assert-params 99477504 PASSED. Finite AMP val_loss 4.1213 -> 2.9400.
+   Peak GPU memory during the smoke (per device, of 24576 MiB):
+     GPU 0 peak 24240 MiB (headroom 336 MiB)   <- master GPU: thin headroom at batch 384
+     GPU 1 peak 23890 MiB (headroom 686 MiB)
+     GPU 2 peak 23870 MiB (headroom 706 MiB)
+   -> batch 384 FITS on 3x3090 but the master GPU is tight; a long-sequence chunk could OOM
+      on the full run. Per ratified policy AMP-OOM = STOP (no silent fp32 fallback). Flagged.
+
+#1 FULL-SIZE BUNDLE ROUND-TRIP (resume_roundtrip.log): saved the 99.4M bundle (1.196 GB),
+   resumed it, verified identity, and CONTINUED one more optimizer step on 3-GPU (round3
+   val 2.94 -> 2.51). This EXPOSED + FIXED a real resume bug: optimizer state loaded on CPU
+   while params were on cuda -> "Expected all tensors on same device, cuda:0 and cpu" on the
+   first AdamW step after resume. Fix: move model to device before building/restoring the
+   optimizer + defensive per-state re-home in restore_into. Would have crashed the FIRST
+   production resume (SIGTERM/preemption).
+
+#2a --record-sampled attested to the bundle (path+sha256):
+   happy : resume_roundtrip.log -> "Recorded-sampled SeenSet LOADED + attested on resume".
+   missing: "attested sampled record ... is MISSING; refusing (empty Bloom -> false novel)." rc=1
+   tampered/behind: "sampled record ... SHA-256 92ed... != bundle-attested 2b03... (behind/
+                     tampered); refusing." rc=1
+
+#2b resume-at-cap (resume_at_cap.log): bundle at step16 == max_updates16 -> "At step cap before
+   round (global_step=16 >= max_updates=16) — complete, no further steps." ZERO extra steps.
+   boundary (resume_boundary.log): bundle at step16, cap 17 -> round3 does EXACTLY 1 step to
+   global_step=17 -> "HARD step cap reached". No overshoot.
+
+#2c holdout: load path RE-DERIVES the val set from the deterministic draw and no longer trusts
+   stored smiles ("Held-out val LOADED + RE-DERIVED (not redrawn, stored smiles not trusted)");
+   validate_holdout binds stored smiles to the re-derived draw. Unit tests: tampered-smiles +
+   tampered-ids + arg-mismatch all refused; happy accepted.
+
+Scientific: no_improve is frozen at 0 until the plateau gate arms (>= warmup + 0.9*decay), then
+   counts patience=3 consecutive post-arm non-improving rounds.

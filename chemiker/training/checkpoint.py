@@ -224,6 +224,17 @@ def restore_into(bundle: dict, *, model, optimizer=None, scheduler=None,
     (m if hasattr(m, 'load_state_dict') else m.model).load_state_dict(bundle['model_state'])
     if optimizer is not None and bundle.get('optimizer_state') is not None:
         optimizer.load_state_dict(bundle['optimizer_state'])
+        # Defensive: re-home each per-parameter optimizer-state tensor onto its param's
+        # device (load_state_dict's cast depends on params already being on-device; this
+        # guarantees no cpu/cuda mismatch on the first step after resume).
+        for _grp in optimizer.param_groups:
+            for _p in _grp['params']:
+                _st = optimizer.state.get(_p)
+                if not _st:
+                    continue
+                for _k, _v in _st.items():
+                    if isinstance(_v, torch.Tensor) and _v.device != _p.device:
+                        _st[_k] = _v.to(_p.device)
     if scheduler is not None and bundle.get('scheduler_state') is not None:
         scheduler.load_state_dict(bundle['scheduler_state'])
     if scaler is not None and bundle.get('scaler_state') is not None \

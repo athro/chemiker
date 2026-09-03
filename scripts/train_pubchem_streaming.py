@@ -162,11 +162,15 @@ def _empty_attr():
     return {k: 0 for k in _ATTR_KEYS}
 
 
-def validate_holdout(holdout, val_seed, val_size, source, expected_ids):
-    """Validate a LOADED holdout against the run args + the deterministic id draw
-    (Gate-3 #3): seed/size/source must match AND the stored ids must equal the ids the
-    (val_seed, val_size) draw re-derives (tamper/staleness detection). Returns the dict
-    or raises SystemExit."""
+def validate_holdout(holdout, val_seed, val_size, source, expected_ids,
+                     expected_smiles=None):
+    """Validate a LOADED holdout against the run args + the deterministic draw (Gate-3 #3):
+    seed/size/source must match, the stored ids must equal the ids the (val_seed, val_size)
+    draw re-derives, AND (when ``expected_smiles`` is given) the stored SMILES must equal the
+    SMILES that re-processing that same deterministic draw yields -- so tampering ONLY the
+    stored smiles (which would silently change the validation data) is caught. Compared as
+    multisets (the parallel proc pool does not guarantee order). Returns the dict or raises
+    SystemExit."""
     for k, want in (('val_seed', val_seed), ('val_size', val_size), ('source', source)):
         if holdout.get(k) != want:
             raise SystemExit(f'Holdout {k}={holdout.get(k)!r} != run {want!r} -- refusing '
@@ -174,6 +178,10 @@ def validate_holdout(holdout, val_seed, val_size, source, expected_ids):
     if set(holdout.get('ids', [])) != set(expected_ids):
         raise SystemExit(f'Holdout ids != the deterministic (seed={val_seed}, size='
                          f'{val_size}) draw -- TAMPERED/stale holdout, refusing.')
+    if expected_smiles is not None:
+        if sorted(holdout.get('smiles', [])) != sorted(expected_smiles):
+            raise SystemExit(f'Holdout smiles != the re-derived (seed={val_seed}, size='
+                             f'{val_size}) draw -- TAMPERED holdout SMILES, refusing.')
     return holdout
 
 
@@ -457,6 +465,9 @@ def parse_args():
                    help='trusted SHA-256 to VERIFY (not just compute) at launch; mismatch aborts.')
     p.add_argument('--min-free-gb', type=float, default=0.0,
                    help='fail-fast if the output volume has less than this free (0=off).')
+    p.add_argument('--max-loadavg', type=float, default=0.0,
+                   help='fail-fast (#3) if the 1-min load average exceeds this (0=off, '
+                        'snapshot only).')
     p.add_argument('--max-updates', type=int, default=0,
                    help='HARD optimizer-step cap (B2/Gate-3): stop when global_step >= '
                         'this. 0 = no cap.')
@@ -561,7 +572,12 @@ def main():
                              f'at {out.parent}.')
         logger.info(f'Free space OK: {_free_gb:.1f} GB at {out.parent}')
     try:
-        logger.info(f'Preflight loadavg={tuple(round(x,2) for x in os.getloadavg())}')
+        _la = os.getloadavg()
+        logger.info(f'Preflight loadavg={tuple(round(x,2) for x in _la)}')
+        # #3: turn the load snapshot into a real fail-fast gate when a threshold is given.
+        if args.max_loadavg > 0 and _la[0] > args.max_loadavg:
+            raise SystemExit(f'Preflight loadavg {_la[0]:.2f} > --max-loadavg '
+                             f'{args.max_loadavg} — refusing to launch onto a busy host.')
     except OSError:
         pass
 
@@ -684,30 +700,32 @@ def main():
     val_exclude_ids = None
     if args.val_holdout and repr_name != 'selfies':
         _hp = Path(args.val_holdout)
-        # The exact val ids are a deterministic function of (val_seed, val_size, index),
-        # so we can re-derive them to VALIDATE an existing holdout (tamper detection).
-        expected_ids = {i for (_s, i) in train_index.sample(args.val_size, seed=val_seed)
-                        if i is not None}
+        # The exact draw is a deterministic function of (val_seed, val_size, index); keep the
+        # RAW (smiles, id) pairs so we can re-derive BOTH the ids AND the processed SMILES to
+        # validate an existing holdout (tamper detection on ids AND smiles, #2c/#3).
+        raw_val_pairs = train_index.sample(args.val_size, seed=val_seed)
+        expected_ids = {i for (_s, i) in raw_val_pairs if i is not None}
         if _hp.exists():
-            # LOAD (never rewrite): validate seed/size/source + CONTENT (ids match the
-            # deterministic draw). A fresh run with a MISMATCHED holdout fails; resume
-            # requires it to exist.
-            holdout = validate_holdout(json.loads(_hp.read_text()), val_seed,
-                                       args.val_size, str(train_source), expected_ids)
-            val_exclude_ids = set(holdout['ids'])
-            val_pairs = [(s, None) for s in holdout['smiles']]
+            # LOAD (never rewrite): validate seed/size/source + CONTENT. We RE-DERIVE the
+            # canonical val set from the deterministic draw and USE it (never trust the stored
+            # smiles), and refuse if the stored ids OR stored smiles disagree with the draw.
             val_data, _val_attr = proc_pairs_pool(
-                val_pairs, args.max_token_len, validate, std_kwargs, args.num_workers)
-            logger.info(f'Held-out val LOADED (not redrawn): {len(val_exclude_ids):,} ids, '
-                        f'{len(val_data):,} val molecules from {_hp} '
-                        f'(seed/size/source/content validated).')
+                raw_val_pairs, args.max_token_len, validate, std_kwargs, args.num_workers)
+            expected_smiles = [p.smiles for p in val_data]
+            holdout = validate_holdout(json.loads(_hp.read_text()), val_seed,
+                                       args.val_size, str(train_source), expected_ids,
+                                       expected_smiles)
+            val_exclude_ids = set(holdout['ids'])
+            logger.info(f'Held-out val LOADED + RE-DERIVED (not redrawn, stored smiles not '
+                        f'trusted): {len(val_exclude_ids):,} ids, {len(val_data):,} val '
+                        f'molecules from {_hp} (seed/size/source/ids/smiles validated).')
         elif _resuming:
             raise SystemExit(f'--resume: holdout {_hp} is missing — refusing to redraw a '
                              f'DIFFERENT validation set on resume.')
         else:
             logger.info(f'Held-out validation: drawing {args.val_size} ids '
                         f'(seed={val_seed}) from the corpus index ...')
-            val_pairs = train_index.sample(args.val_size, seed=val_seed)
+            val_pairs = raw_val_pairs
             val_exclude_ids = {i for (_s, i) in val_pairs if i is not None}
             val_data, _val_attr = proc_pairs_pool(
                 val_pairs, args.max_token_len, validate, std_kwargs, args.num_workers)
@@ -866,6 +884,11 @@ def main():
     if args.resume_bundle:
         _b = load_checkpoint_bundle(args.resume_bundle)          # validates format+keys
         verify_identity(_b['identity'], run_identity)            # rejects a changed run
+        # Move params to the TRAIN device BEFORE building/restoring the optimizer, so the
+        # CPU-loaded optimizer state is cast onto the params' device by load_state_dict.
+        # (Else params end up on cuda but Adam's exp_avg stays on cpu -> device-mismatch on
+        # the first step after resume.) restore_into also re-homes the state defensively.
+        model = model.to(device)
         trainer._setup_optimizer(model)                         # build opt/sched/scaler…
         _st = restore_into(_b, model=model, optimizer=trainer.optimizer,
                            scheduler=trainer.scheduler, scaler=trainer.scaler)
@@ -909,11 +932,26 @@ def main():
         # Size the Bloom filter to the budget if one is set, else the corpus size.
         expected = args.max_compounds or len(train_index)
         sampled_seen_path = Path(args.record_sampled)
-        if args.resume_bundle and sampled_seen_path.exists():
-            # LOAD the existing novelty record on resume (Gate-3 #5) -- never start empty
-            # + overwrite, which would falsely mark pre-restart training rows "novel".
+        if args.resume_bundle:
+            # #2a: the bundle ATTESTS the exact SeenSet it produced -- require the file to
+            # EXIST and its checksum to MATCH, else refuse. A silent empty/behind/tampered
+            # Bloom would otherwise falsely mark pre-restart training rows "novel" (#5).
+            att_sha = (resume_budget or {}).get('sampled_sha256')
+            if not att_sha:
+                raise SystemExit('--resume-bundle: bundle carries no attested --record-sampled '
+                                 'record but --record-sampled was given; refusing (novelty '
+                                 'coherence cannot be guaranteed).')
+            if not sampled_seen_path.exists():
+                raise SystemExit(f'--resume-bundle: attested sampled record {sampled_seen_path} '
+                                 f'is MISSING; refusing (empty Bloom -> false novel).')
+            _got = _sha256_file(sampled_seen_path)
+            if _got != att_sha:
+                raise SystemExit(f'--resume-bundle: sampled record {sampled_seen_path} SHA-256 '
+                                 f'{_got} != bundle-attested {att_sha} (behind/tampered); '
+                                 f'refusing.')
             sampled_seen = SeenSet.load(sampled_seen_path)
-            logger.info(f'Recorded-sampled SeenSet LOADED on resume ({sampled_seen_path}).')
+            logger.info(f'Recorded-sampled SeenSet LOADED + attested on resume '
+                        f'({sampled_seen_path}, sha256={_got[:16]}…).')
         else:
             sampled_seen = SeenSet(backend='bloom', key='inchikey', expected_n=expected)
         logger.info(f'Recording sampled compounds -> {sampled_seen_path} '
@@ -1013,8 +1051,14 @@ def main():
             atomic_save(out.with_suffix('.best.pt'), model.save)
         atomic_save(out, model.save)
         atomic_save(out.with_suffix('.vocab.json'), tokenizer.vocabulary.save)
+        # Marker-last: write the SeenSet FIRST, then ATTEST its exact checksum inside the
+        # bundle (#2a) so a resume can prove the on-disk novelty record is the one this
+        # generation produced (no silent empty/behind/tampered Bloom -> no false "novel").
+        sampled_meta = {}
         if sampled_seen is not None:
             atomic_save(sampled_seen_path, sampled_seen.save)
+            sampled_meta = {'sampled_path': str(sampled_seen_path),
+                            'sampled_sha256': _sha256_file(sampled_seen_path)}
         if trainer.optimizer is not None:            # B2 bundle (after round 1 built it)
             tstate = TrainingState(
                 global_step=trainer.global_step, round_idx=round_idx,
@@ -1026,7 +1070,8 @@ def main():
                         'distinct_seen': len(seen_cids),
                         'seen_cids': list(seen_cids),
                         'run_attr': dict(run_attr),
-                        'run_val_overlap': run_val_overlap})
+                        'run_val_overlap': run_val_overlap,
+                        **sampled_meta})
             save_checkpoint_bundle(bundle_path, model=model, optimizer=trainer.optimizer,
                                    scheduler=trainer.scheduler, scaler=trainer.scaler,
                                    state=tstate, identity=run_identity)
@@ -1049,13 +1094,27 @@ def main():
                     f'max_updates={args.max_updates} (0=off), start_round={round_idx}')
         no_improve = resume_no_improve
         while round_idx < args.max_rounds:
+            if _step_cap_reached():
+                # The per-step cap fires only AFTER a step, so a bundle resumed AT the cap
+                # would otherwise do ONE extra step here; guard BEFORE drawing/training.
+                logger.info(f'At step cap before round (global_step={trainer.global_step} '
+                            f'>= max_updates={args.max_updates}) — complete, no further '
+                            f'steps.')
+                break
             round_idx += 1
             round_val, recent_train_smiles = do_round(round_idx)
             improved = round_val < best_val - args.min_delta
             is_best = round_val < best_val
             if is_best:
                 best_val = round_val
-            no_improve = 0 if improved else no_improve + 1
+            if not _plateau_armed():
+                # Scientific (Pi Gate-3): while the plateau gate is DISARMED (LR not yet
+                # meaningfully decayed) the counter must not accumulate, else at the arm
+                # point it could stop immediately on plateaus accrued over the whole run.
+                # Freeze at 0, then count `patience` consecutive post-arm non-improving rounds.
+                no_improve = 0
+            else:
+                no_improve = 0 if improved else no_improve + 1
             save_checkpoint(is_best=is_best, round_idx=round_idx, no_improve=no_improve)
             logger.info(f'ROUND {round_idx} DONE | val_loss={round_val:.4f} | '
                         f'best={best_val:.4f} | no_improve={no_improve}/{args.patience} | '
@@ -1089,6 +1148,12 @@ def main():
             logger.info(f'########## BLOCK {block}: rounds '
                         f'{round_idx + 1}..{round_idx + args.rounds} ##########')
             for _ in range(args.rounds):
+                if _step_cap_reached():           # #2b: resume/at-cap => zero further steps
+                    logger.info(f'At step cap before round (global_step='
+                                f'{trainer.global_step} >= max_updates={args.max_updates}) '
+                                f'— complete.')
+                    budget_stop = True
+                    break
                 round_idx += 1
                 round_val, recent_train_smiles = do_round(round_idx, f', block {block}')
                 is_best = round_val < best_val

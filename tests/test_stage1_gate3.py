@@ -73,3 +73,21 @@ def test_validate_holdout_rejects_tampered_ids():
     h = _holdout(ids=(1, 2, 3))
     with pytest.raises(SystemExit):            # stored ids != deterministic draw
         T.validate_holdout(h, 0, 100, '/c.smi', {1, 2, 99})
+
+
+def test_validate_holdout_accepts_matching_smiles():
+    # ids AND smiles both match the deterministic draw (order-insensitive).
+    h = _holdout(ids=(1, 2, 3))
+    h['smiles'] = ['CCO', 'c1ccccc1']
+    assert T.validate_holdout(h, 0, 100, '/c.smi', {1, 2, 3},
+                              expected_smiles=['c1ccccc1', 'CCO']) is h
+
+
+def test_validate_holdout_rejects_tampered_smiles():
+    # ids match but a stored SMILES was swapped -- the validation DATA would silently change;
+    # binding stored smiles to the re-derived draw (#2c) catches it.
+    h = _holdout(ids=(1, 2, 3))
+    h['smiles'] = ['CCO', 'c1ccccc1']
+    with pytest.raises(SystemExit):
+        T.validate_holdout(h, 0, 100, '/c.smi', {1, 2, 3},
+                           expected_smiles=['CCO', 'CCC'])
