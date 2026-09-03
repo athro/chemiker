@@ -21,13 +21,18 @@ def _model():
 
 
 def _identity(**over):
-    base = {k: v for k, v in dict(
+    from chemiker.training.checkpoint import make_identity
+    base = dict(
         model_type='transformer', hidden_dim=8, num_layers=2, num_heads=2,
-        max_seq_length=192, vocab_sha256='abc', corpus_size=100, corpus_mtime_ns=1,
-        index_sha256='idx', lr_schedule='cosine', lr_decay_steps=1000, lr_min_ratio=0.1,
-        warmup_steps=10, batch_size=64, gradient_accumulation_steps=1).items()}
+        max_seq_length=192, dropout=0.1, vocab_sha256='abc', corpus_path='/c.smi',
+        corpus_sha256=' csha', corpus_size=100, corpus_mtime_ns=1, index_path='/c.idx.npy',
+        index_sha256='idx', holdout_sha256='hsha', no_validate=True, keep_salts=True,
+        keep_charges=True, learning_rate=3e-4, weight_decay=0.01, lr_schedule='cosine',
+        lr_decay_steps=1000, lr_min_ratio=0.1, warmup_steps=10, batch_size=64,
+        gradient_accumulation_steps=1, seed=0, chunk_size=150000, epochs_per_round=1,
+        max_updates=61760, patience=3, min_delta=1e-3, git_commit='abcd', script_sha256='ssha')
     base.update(over)
-    return base
+    return make_identity(**base)   # enforces exactly IDENTITY_KEYS
 
 
 def _setup():

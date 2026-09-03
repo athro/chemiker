@@ -401,6 +401,15 @@ def parse_args():
     p.add_argument('--output', default='checkpoints/pubchem_streaming.pt')
     p.add_argument('--samples-out', default='checkpoints/streaming_samples.txt')
     p.add_argument('--resume', default=None, help='Checkpoint to continue from')
+    p.add_argument('--resume-bundle', default=None,
+                   help='B2 transactional checkpoint bundle (.bundle.pt) to EXACTLY '
+                        'resume from (model+optimizer+scheduler+scaler+RNG+round/seed/'
+                        'best/patience+global_step); identity-verified, holdout NOT redrawn.')
+    p.add_argument('--force', action='store_true',
+                   help='overwrite pre-existing output targets (bypass collision preflight)')
+    p.add_argument('--max-updates', type=int, default=0,
+                   help='HARD optimizer-step cap (B2/Gate-3): stop when global_step >= '
+                        'this. 0 = no cap.')
     p.add_argument('--vocab', default=None,
                    help='FROZEN append-only SMILES vocab .json (B3). Loaded into the '
                         'main tokenizer AND every worker (else workers build the default '
@@ -648,10 +657,87 @@ def main():
 
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
+
+    # ---- output-collision + run-lock preflight (Gate-3): a FRESH run must not clobber
+    # any pre-existing target artefact, and only one run may write this output at a time.
+    # NB: the val-holdout is NOT a collision target -- it has load-or-draw semantics
+    # (a pre-existing holdout is reused, never overwritten) and is drawn earlier in main.
+    _targets = [out, out.with_suffix('.best.pt'), out.with_suffix('.bundle.pt'),
+                out.with_suffix('.vocab.json')]
+    if args.record_sampled:
+        _targets.append(Path(args.record_sampled))
+    _resuming = bool(args.resume or args.resume_bundle)
+    if not _resuming and not args.force:
+        _clash = [str(p) for p in _targets if p.exists()]
+        if _clash:
+            raise SystemExit('Output collision (pass --force to overwrite, or --resume/'
+                             '--resume-bundle to continue): ' + ', '.join(_clash))
+    _lock = out.with_suffix('.lock')
+    if _lock.exists():
+        raise SystemExit(f'Run lock present ({_lock}); another run may be writing this '
+                         f'output. Remove it only if no run is active.')
+    import time as _t2
+    _lock.write_text(f'pid={os.getpid()} started={_t2.time()}\n')
+    import atexit as _atexit
+    _atexit.register(lambda: _lock.exists() and _lock.unlink())
+
     best_val = float('inf')
     history = {'train_loss': [], 'val_loss': []}
     per_round_val: list = []
     recent_train_smiles: list = []
+
+    # ---- B2: transactional restart-safe checkpoint identity + optional resume ----
+    import hashlib as _hl
+    from chemiker.training.checkpoint import (
+        save_checkpoint_bundle, load_checkpoint_bundle, verify_identity, restore_into,
+        make_identity, TrainingState, sha256_file, git_commit as _git_commit)
+    _corpus = str(args.file)
+    _cstat = os.stat(_corpus)
+    _idx = _corpus + '.idx.npy'
+    _holdout = args.val_holdout
+    run_identity = make_identity(
+        model_type=args.model, hidden_dim=args.hidden_dim, num_layers=args.num_layers,
+        num_heads=args.num_heads, max_seq_length=max_length, dropout=args.dropout,
+        vocab_sha256=(sha256_file(args.vocab) if args.vocab
+                      else _hl.sha256(json.dumps(tokenizer.vocabulary._token_to_id,
+                                                 sort_keys=True).encode()).hexdigest()),
+        corpus_path=_corpus, corpus_sha256=sha256_file(_corpus),
+        corpus_size=_cstat.st_size, corpus_mtime_ns=_cstat.st_mtime_ns,
+        index_path=_idx, index_sha256=(sha256_file(_idx) if os.path.exists(_idx) else ''),
+        holdout_sha256=(sha256_file(_holdout)
+                        if _holdout and os.path.exists(_holdout) else ''),
+        no_validate=bool(args.no_validate), keep_salts=bool(args.keep_salts),
+        keep_charges=bool(args.keep_charges),
+        learning_rate=float(args.lr), weight_decay=float(training_config.weight_decay),
+        lr_schedule=lr_schedule, lr_decay_steps=int(args.lr_decay_steps),
+        lr_min_ratio=float(args.lr_min_ratio), warmup_steps=int(args.warmup_steps),
+        batch_size=int(args.batch_size),
+        gradient_accumulation_steps=int(training_config.gradient_accumulation_steps),
+        seed=int(args.seed), chunk_size=int(args.chunk_size),
+        epochs_per_round=int(args.epochs_per_round), max_updates=int(args.max_updates),
+        patience=int(args.patience or 0), min_delta=float(args.min_delta),
+        git_commit=_git_commit(os.path.dirname(os.path.abspath(__file__))),
+        script_sha256=_hl.sha256(open(os.path.abspath(__file__), 'rb').read()).hexdigest())
+    bundle_path = out.with_suffix('.bundle.pt')
+    resume_round0 = 0        # rounds already COMPLETED before this process (B2 resume)
+    resume_no_improve = 0
+    resume_next_seed = None
+    if args.resume_bundle:
+        _b = load_checkpoint_bundle(args.resume_bundle)          # validates format+keys
+        verify_identity(_b['identity'], run_identity)            # rejects a changed run
+        trainer._setup_optimizer(model)                         # build opt/sched/scaler…
+        _st = restore_into(_b, model=model, optimizer=trainer.optimizer,
+                           scheduler=trainer.scheduler, scaler=trainer.scaler)
+        trainer.global_step = int(_st.global_step)
+        resume_round0 = int(_st.round_idx)
+        best_val = float(_st.best_val)
+        resume_no_improve = int(_st.no_improve)
+        resume_next_seed = int(_st.next_seed)
+        history = _st.history or history
+        logger.info(f'B2 RESUME from {args.resume_bundle}: completed_round={resume_round0} '
+                    f'global_step={trainer.global_step} best={best_val:.4f} '
+                    f'no_improve={resume_no_improve} next_seed={resume_next_seed} '
+                    f'(holdout NOT redrawn; identity verified).')
 
     # --- unique-example accounting (Stage 1: distinct SAMPLED compounds by id) ---
     # `seen_cids` holds stable 64-bit id hashes (B2), so string ZINC ids work.
@@ -744,7 +830,7 @@ def main():
         h = trainer.train(
             model, train_loader, val_loader,
             epochs=args.epochs_per_round, device=device,
-            reset_optimizer=(round_idx == 1),
+            reset_optimizer=(round_idx == 1 and not args.resume_bundle),
         )
         history['train_loss'].extend(h['train_loss'])
         history['val_loss'].extend(h['val_loss'])
@@ -752,22 +838,44 @@ def main():
         per_round_val.append(rv)
         return rv, [p.smiles for p in train_data]
 
-    def save_checkpoint(is_best):
+    def save_checkpoint(is_best, round_idx=0, no_improve=0):
         """Atomic temp->rename saves (Pi-5): a crash/SIGTERM mid-write can never
-        truncate the live checkpoint. Weights/config + vocab (+ optional seen-set)."""
+        truncate the live checkpoint. Weights/config + vocab (+ optional seen-set) AND
+        the B2 transactional bundle (one atomic generation: model+optimizer+scheduler+
+        scaler+RNG+round/seed/best/patience+global_step) so --resume-bundle is EXACT."""
         if is_best:
             atomic_save(out.with_suffix('.best.pt'), model.save)
         atomic_save(out, model.save)
         atomic_save(out.with_suffix('.vocab.json'), tokenizer.vocabulary.save)
         if sampled_seen is not None:
             atomic_save(sampled_seen_path, sampled_seen.save)
+        if trainer.optimizer is not None:            # B2 bundle (after round 1 built it)
+            tstate = TrainingState(
+                global_step=trainer.global_step, round_idx=round_idx,
+                next_seed=args.seed + round_idx + 1, best_val=best_val,
+                no_improve=no_improve, history=history,
+                budget={'total_presented': total_presented, 'distinct_seen': len(seen_cids)})
+            save_checkpoint_bundle(bundle_path, model=model, optimizer=trainer.optimizer,
+                                   scheduler=trainer.scheduler, scaler=trainer.scaler,
+                                   state=tstate, identity=run_identity)
 
-    round_idx = 0
+    def _plateau_armed() -> bool:
+        """Plateau early-stop is DISABLED until 90% of the decay is done (Pi Gate-3):
+        don't stop on a transient plateau before the LR has meaningfully decayed."""
+        if lr_schedule == 'flat' or args.lr_decay_steps <= 0:
+            return True
+        return trainer.global_step >= args.warmup_steps + int(0.9 * args.lr_decay_steps)
+
+    def _step_cap_reached() -> bool:
+        return args.max_updates > 0 and trainer.global_step >= args.max_updates
+
+    round_idx = resume_round0
     if args.patience is not None:
         # --- early stopping with a k=patience lookback on val_loss ---
         logger.info(f'Early stopping: patience={args.patience} (lookback rounds), '
-                    f'min_delta={args.min_delta}, max_rounds={args.max_rounds}')
-        no_improve = 0
+                    f'min_delta={args.min_delta}, max_rounds={args.max_rounds}, '
+                    f'max_updates={args.max_updates} (0=off), start_round={round_idx}')
+        no_improve = resume_no_improve
         while round_idx < args.max_rounds:
             round_idx += 1
             round_val, recent_train_smiles = do_round(round_idx)
@@ -775,22 +883,27 @@ def main():
             is_best = round_val < best_val
             if is_best:
                 best_val = round_val
-            save_checkpoint(is_best=is_best)
             no_improve = 0 if improved else no_improve + 1
+            save_checkpoint(is_best=is_best, round_idx=round_idx, no_improve=no_improve)
             logger.info(f'ROUND {round_idx} DONE | val_loss={round_val:.4f} | '
                         f'best={best_val:.4f} | no_improve={no_improve}/{args.patience} | '
                         f'global_step={trainer.global_step} | checkpoint={out}')
             if _TERM_REQUESTED:
-                logger.info(f'SIGTERM/SIGINT: warm-restart checkpoint written after '
-                            f'round {round_idx}; stopping cleanly.')
+                logger.info(f'SIGTERM/SIGINT: transactional bundle written after '
+                            f'round {round_idx}; --resume-bundle continues EXACTLY.')
+                break
+            if _step_cap_reached():
+                logger.info(f'HARD step cap reached (global_step={trainer.global_step} '
+                            f'>= max_updates={args.max_updates}) — stopping.')
                 break
             stop_reason = budget_reached()
             if stop_reason:
                 logger.info(f'Budget stop ({stop_reason}) — stopped after {round_idx} rounds.')
                 break
-            if no_improve >= args.patience:
+            if no_improve >= args.patience and _plateau_armed():
                 logger.info(f'Early stop: no val_loss improvement (> {args.min_delta}) in '
-                            f'{args.patience} consecutive rounds (stopped after {round_idx}).')
+                            f'{args.patience} consecutive rounds (plateau armed at '
+                            f'step {trainer.global_step}; stopped after {round_idx}).')
                 break
         else:
             logger.info(f'Reached max_rounds={args.max_rounds} — stopping.')
@@ -809,7 +922,7 @@ def main():
                 is_best = round_val < best_val
                 if is_best:
                     best_val = round_val
-                save_checkpoint(is_best=is_best)
+                save_checkpoint(is_best=is_best, round_idx=round_idx)
                 logger.info(f'ROUND {round_idx} DONE | val_loss={round_val:.4f} | '
                             f'best={best_val:.4f} | global_step={trainer.global_step} | '
                             f'checkpoint={out}')

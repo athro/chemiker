@@ -35,13 +35,29 @@ import torch
 
 CHECKPOINT_FORMAT_VERSION = 1
 
-# Identity keys that MUST match on resume; a change means a different run (Pi B2).
+# Identity keys that MUST match on resume; a change means a DIFFERENT run and the
+# checkpoint is rejected (Pi 2026-09-03: model shape + data corpus/index/holdout +
+# data policy + optimiser/schedule + stopping budget + code identity).
 IDENTITY_KEYS = (
-    'model_type', 'hidden_dim', 'num_layers', 'num_heads', 'max_seq_length',
-    'vocab_sha256', 'corpus_size', 'corpus_mtime_ns', 'index_sha256',
-    'lr_schedule', 'lr_decay_steps', 'lr_min_ratio', 'warmup_steps',
-    'batch_size', 'gradient_accumulation_steps',
+    # model shape
+    'model_type', 'hidden_dim', 'num_layers', 'num_heads', 'max_seq_length', 'dropout',
+    # data identity (paths + content hashes, not just size/mtime)
+    'vocab_sha256', 'corpus_path', 'corpus_sha256', 'corpus_size', 'corpus_mtime_ns',
+    'index_path', 'index_sha256', 'holdout_sha256',
+    # data policy
+    'no_validate', 'keep_salts', 'keep_charges',
+    # optimiser + LR schedule
+    'learning_rate', 'weight_decay', 'lr_schedule', 'lr_decay_steps', 'lr_min_ratio',
+    'warmup_steps',
+    # batching + sampling + stopping budget
+    'batch_size', 'gradient_accumulation_steps', 'seed', 'chunk_size',
+    'epochs_per_round', 'max_updates', 'patience', 'min_delta',
+    # code identity
+    'git_commit', 'script_sha256',
 )
+
+# Top-level bundle keys a valid checkpoint MUST carry.
+REQUIRED_BUNDLE_KEYS = ('format_version', 'identity', 'state', 'model_state', 'rng')
 
 
 def sha256_file(path, chunk: int = 8 << 20) -> str:
@@ -50,6 +66,25 @@ def sha256_file(path, chunk: int = 8 << 20) -> str:
         for block in iter(lambda: fh.read(chunk), b''):
             h.update(block)
     return h.hexdigest()
+
+
+def make_identity(**kwargs) -> Dict[str, Any]:
+    """Assemble the run identity, requiring EXACTLY the IDENTITY_KEYS (fail-loud on a
+    missing/extra key so no identity field is silently omitted)."""
+    missing = [k for k in IDENTITY_KEYS if k not in kwargs]
+    extra = [k for k in kwargs if k not in IDENTITY_KEYS]
+    if missing or extra:
+        raise ValueError(f'make_identity: missing={missing} extra={extra}')
+    return {k: kwargs[k] for k in IDENTITY_KEYS}
+
+
+def git_commit(cwd=None) -> str:
+    import subprocess
+    try:
+        return subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=cwd,
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        return ''
 
 
 def capture_rng_states() -> Dict[str, Any]:
@@ -146,7 +181,23 @@ def save_checkpoint_bundle(path, *, model, optimizer, scheduler, scaler,
 
 
 def load_checkpoint_bundle(path) -> dict:
-    return torch.load(os.fspath(path), map_location='cpu', weights_only=False)
+    """Load + STRUCTURALLY VALIDATE a checkpoint bundle (Pi B2): supported
+    format_version + all required top-level keys + every IDENTITY_KEY present."""
+    bundle = torch.load(os.fspath(path), map_location='cpu', weights_only=False)
+    if not isinstance(bundle, dict):
+        raise ValueError(f'{path}: not a checkpoint bundle')
+    fv = bundle.get('format_version')
+    if fv != CHECKPOINT_FORMAT_VERSION:
+        raise ValueError(f'{path}: unsupported checkpoint format_version {fv!r} '
+                         f'(expected {CHECKPOINT_FORMAT_VERSION})')
+    missing = [k for k in REQUIRED_BUNDLE_KEYS if k not in bundle]
+    if missing:
+        raise ValueError(f'{path}: checkpoint missing required keys {missing}')
+    ident = bundle['identity']
+    missing_id = [k for k in IDENTITY_KEYS if k not in ident]
+    if missing_id:
+        raise ValueError(f'{path}: checkpoint identity missing keys {missing_id}')
+    return bundle
 
 
 class IdentityMismatch(ValueError):
