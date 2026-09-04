@@ -1,0 +1,49 @@
+# Stage-2 (PubChem) RL SAFETY finetune — shared non-tox "safe" checkpoint that BOTH
+# Stage-3 cases (A bee-safe, B UV) build on. Base = frozen PubChem Stage-1 (99.4M / vocab-128
+# / seq-192), pubchem_ar_stage1.best.pt. Soft desirability reward; the only hard fail is an
+# invalid SMILES (+ radicals, until Phase-1a makes that a soft objective — see NOTE below).
+#
+# Derived from config/objectives_nontoxic.yaml with the Stage-2 blueprint's Gate-1 changes:
+#   * DROPPED `elements_allowed` — it was a HARD gate zeroing any atom outside
+#     [C,H,N,O,S,F,Cl,Br], which would destroy Case-A chemistry (bee salts are ~13%
+#     metal-containing) and cap Case-B UV filters. The frozen 128-token vocab already bounds
+#     chemistry, so no allowlist is needed.
+#   * WIDENED molecular_weight max 600 -> 900 (UV filters span 562-898 Da; 600 zeroed them).
+#   * sigma 60 -> 80 (mirror precedent rl_nontoxic_v2; Gate-1).
+#
+# NOTE (Phase-1a coordination, v0.3 §12 item 4): once the hard->soft migration lands, the MW
+# window and the radical rule should be RESTATED as soft `band`/objective terms rather than
+# hard `constraints`/`no_radicals`. This file targets TONIGHT's WIRED machinery (hard
+# constraints + soft desirability objectives) and stays coherent with it; it is the single
+# Stage-2 config to restate after Phase-1a.
+
+constraints:
+  - {property: molecular_weight, min: 150, max: 900}
+  - {property: num_rings, max: 6}
+
+# elements_allowed intentionally omitted -> in-vocab chemistry allowed (metals for Case A).
+no_radicals: true          # hard for now; becomes a soft objective after Phase-1a item 4
+invalid_reward: 0.0
+
+objectives:
+  # --- non-toxicity (minimize hazard probability), soft applicability-domain scaling ---
+  - {name: skin, source: jaqpot, model_id: "2082",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 1.0, ad: soft, ad_floor: 0.3}
+  - {name: carcinogenicity, source: jaqpot, model_id: "2081",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 1.0, ad: soft, ad_floor: 0.3}
+
+  # --- keep molecules reasonable & synthesizable (lighter weight) ---
+  - {name: qed, source: rdkit, goal: maximize, low: 0.0, high: 1.0, weight: 0.3}
+  - {name: sa,  source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.3}
+
+optimization:
+  algorithm: reinvent
+  sigma: 80
+  steps: 150
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+  save_every: 50
