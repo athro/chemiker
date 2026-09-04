@@ -46,7 +46,12 @@ class RDKitOracle(BaseOracle):
 
     def __init__(self):
         self._sa = _load_sascorer()
-        self._funcs = {
+        # Register ALL RDKit descriptors first so curated names below win.
+        self._funcs = {}
+        for _name, _fn in Descriptors._descList:
+            self._funcs[_name] = _fn
+        # Curated entries take precedence (overwrite any _descList collisions).
+        self._funcs.update({
             'qed': QED.qed,
             'logp': Crippen.MolLogP,
             'molecular_weight': Descriptors.MolWt,
@@ -59,9 +64,65 @@ class RDKitOracle(BaseOracle):
             'num_aromatic_rings': rdMolDescriptors.CalcNumAromaticRings,
             'fraction_csp3': Lipinski.FractionCSP3,
             'num_heavy_atoms': lambda m: m.GetNumHeavyAtoms(),
-        }
+            'largest_conjugated_system': self._largest_conjugated_system,
+            'conjugation_fraction': self._conjugation_fraction,
+            'aromatic_fraction': self._aromatic_fraction,
+        })
         if self._sa is not None:
             self._funcs['sa'] = self._sa
+
+    @staticmethod
+    def _largest_conjugated_system(mol: Chem.Mol) -> int:
+        """Number of atoms in the largest connected component of conjugated bonds.
+
+        Union-find over the atom indices touched by conjugated bonds. Returns 0
+        if the molecule has no conjugated bonds.
+        """
+        parent: Dict[int, int] = {}
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a: int, b: int) -> None:
+            parent.setdefault(a, a)
+            parent.setdefault(b, b)
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[ra] = rb
+
+        for bond in mol.GetBonds():
+            if bond.GetIsConjugated():
+                union(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx())
+        if not parent:
+            return 0
+        from collections import Counter
+        comps = Counter(find(x) for x in parent)
+        return max(comps.values())
+
+    @staticmethod
+    def _conjugation_fraction(mol: Chem.Mol) -> float:
+        """Fraction of heavy atoms participating in >=1 conjugated bond."""
+        n_heavy = mol.GetNumHeavyAtoms()
+        if n_heavy == 0:
+            return 0.0
+        atoms = set()
+        for bond in mol.GetBonds():
+            if bond.GetIsConjugated():
+                atoms.add(bond.GetBeginAtomIdx())
+                atoms.add(bond.GetEndAtomIdx())
+        return len(atoms) / n_heavy
+
+    @staticmethod
+    def _aromatic_fraction(mol: Chem.Mol) -> float:
+        """Fraction of heavy atoms that are aromatic."""
+        n_heavy = mol.GetNumHeavyAtoms()
+        if n_heavy == 0:
+            return 0.0
+        n_arom = sum(1 for a in mol.GetAtoms() if a.GetIsAromatic())
+        return n_arom / n_heavy
 
     def supports(self, name: str) -> bool:
         return name in self._funcs

@@ -1,0 +1,48 @@
+# Stage-2 (PubChem) SAFETY finetune — PHASE-1a ALL-SOFT restatement (v0.3 §5.1b/§5.1c/§12 item 4).
+# Same intent as objectives_pubchem_safe_stage2.yaml, but with EVERY endpoint/property criterion
+# expressed as a SOFT desirability objective — NO hard `constraints`, NO `elements_allowed`, and
+# `no_radicals: false` (radical count is now a soft objective). The only hard failure left is an
+# invalid/unrepresentable SMILES (invalid_reward). Requires the Phase-1a reward engine (sigmoid/
+# band goals + report_only + oracle abstention).
+#
+# ⚠ COORDINATION (for overseer): tonight's WIRED Stage-2 already smoked on the HARD-constraint
+# config (objectives_pubchem_safe_stage2.yaml). This file is the Phase-1a-compliant successor and
+# needs its OWN load-smoke before it is the launched config. Pick ONE for the run; do not mix.
+
+constraints: []            # §5.1b: NO hard property gates — all criteria are soft objectives below
+no_radicals: false         # radical count handled as a soft objective (num_radicals) instead
+invalid_reward: 0.0
+
+objectives:
+  # --- non-toxicity (minimize hazard probability), soft applicability-domain scaling ---
+  - {name: skin, source: jaqpot, model_id: "2082",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 1.0, ad: soft, ad_floor: 0.3}
+  - {name: carcinogenicity, source: jaqpot, model_id: "2081",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 1.0, ad: soft, ad_floor: 0.3}
+
+  # --- former HARD constraints, now SOFT (§5.1b) ---
+  # molecular weight: desirable 150-900 Da, soft edges (was a hard 600 cliff).
+  - {name: molecular_weight, source: rdkit, goal: band, low: 150.0, high: 900.0,
+     edge_width: 30.0, weight: 0.5}
+  # ring count: keep small; soft decreasing sigmoid centred at 6 rings (was hard num_rings<=6).
+  - {name: num_rings, source: rdkit, goal: sigmoid, direction: decreasing,
+     midpoint: 6.0, width: 1.0, weight: 0.3}
+  # radicals: undesirable; soft decreasing sigmoid on the radical-electron count (was no_radicals).
+  - {name: NumRadicalElectrons, source: rdkit, goal: sigmoid, direction: decreasing,
+     midpoint: 0.5, width: 0.25, weight: 0.3}
+
+  # --- keep molecules reasonable & synthesizable (lighter weight) ---
+  - {name: qed, source: rdkit, goal: maximize, low: 0.0, high: 1.0, weight: 0.3}
+  - {name: sa,  source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.3}
+
+optimization:
+  algorithm: reinvent
+  sigma: 80
+  steps: 150
+  batch_size: 64
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+  save_every: 50
