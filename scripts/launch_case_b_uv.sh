@@ -60,7 +60,7 @@ BASE_SHA=c961964e490c06b52b431d668921677d3bd88185e4769addbcef36b7d8888902
 VOCAB_SHA=46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96
 REF_SHA=e813670b1e1ffe1228e926700f887d150c5def614043a4e4a660ecb22e3be591
 HELDOUT_SHA=e5a61900aeb7a6905cc1b9c2fa03d05c2480353666d5bb5b903807889c9e93dd
-HELDOUT_MANIFEST_SHA=d1f71d089c464315795208144e5f59dbf27716ccd08aab3486188acf59e6a866
+HELDOUT_MANIFEST_SHA=4109f834d17c83d0540e59f3e708fc566da27fed632a64ab4117d911a8f74992
 OBJ_SHA=052c57c4dd3cd6f123310419a04853693a32941e4242e089e95a95becd401f41
 FINETUNE_SHA=ba5a7ef73bcf1b81ef92d2e47f3ff140dba6f3339f1562dc2e8e6852e1e9f652
 REWARD_SHA=23cf06aa17763d90d46ded6289576d51bc964d8622222359ce3d1109bd33c887
@@ -68,7 +68,8 @@ REINFORCE_SHA=02b386ebf718d64d042c33aae48a06e4b22c27c17f152dbe01032d8cd18f8f19
 CONFIG_PY_SHA=249d25c9347b08c923567a7ab306cf30277985608f7c1dc54378c258ba70f571
 BUILDERS_SHA=afc389220925ad9ddf7db08e533480157ffaaa72aae060aa02d4be3038ddd62d
 TOKENIZER_SHA=1d4f8689e20c7edef28c01cf516dd6ad61cc5f1ecb5c84d27e2551517e1884a2
-CONTAIN_SHA=596e7069733671883221fca85bfe323f3056a872ac096cceeddf1081d28c26a7
+CONTAIN_SHA=163d59f90d451cf9cd048daed72262c11e87b893612d2fdeceb049e3f6969abf
+EVAL_SHA=ab863a263966706da666212a33a8076fc9d419f597a050637eb0de523792b364
 JAQPOT_2081_SHA=060fc935fb44b408615ae82549a1348fbb59ee0531f680926fa2a810b85236dd
 JAQPOT_2082_SHA=5b5e3c746a1b500cbad6e437d1b3080413ed7030e6d0468f57b73dbb04226629
 
@@ -105,12 +106,14 @@ _check_sha chemiker/config.py             "$CONFIG_PY_SHA" code:config.py
 _check_sha chemiker/rl/builders.py        "$BUILDERS_SHA"  code:builders.py
 _check_sha chemiker/tokenizers/smiles.py  "$TOKENIZER_SHA" code:tokenizer
 _check_sha chemiker/rl/launch_contain.py  "$CONTAIN_SHA"   code:launch_contain.py
+_check_sha scripts/case_b_heldout_eval.py "$EVAL_SHA"      code:case_b_heldout_eval.py
 _check_sha data/cache/jaqpot/2081.pkl     "$JAQPOT_2081_SHA" model:2081.pkl
 _check_sha data/cache/jaqpot/2082.pkl     "$JAQPOT_2082_SHA" model:2082.pkl
 
 mkdir -p "$RUNDIR" "$ATTEMPTS" "$QUARANTINE" "$PUBLISH_DIR"
 for f in "$PUBLISH_BASE" "$PUBLISH_BASE".vocab.json "$PUBLISH_BASE".COMPLETE.json \
-         "$PUBLISH_BASE".PUBLISHED.json; do
+         "$PUBLISH_BASE".PUBLISHED.json "$PUBLISH_BASE".launch_manifest.json \
+         "$PUBLISH_BASE".heldout_eval.json; do
   if [ -e "$f" ]; then echo "REFUSE: published output exists (fresh mode): $f" >&2; exit 1; fi
 done
 
@@ -145,7 +148,7 @@ cp "$ATTEMPT"/launch_manifest.json "$RUNDIR"/launch_manifest.json
 echo "launch preflight OK (HEAD==tag $TAG $COMMIT; full pin set verified; GPU $GPU); attempt=$ATTEMPT" >&2
 
 export CUDA_VISIBLE_DEVICES="$GPU"
-exec "$PY" -m chemiker.rl.launch_contain \
+"$PY" -m chemiker.rl.launch_contain \
   --attempt-dir "$ATTEMPT" --publish-base "$PUBLISH_BASE" --quarantine-root "$QUARANTINE" \
   --timeout-seconds "$CONTAIN_TIMEOUT" \
   --require-endpoint skin --require-endpoint carcinogenicity \
@@ -159,3 +162,17 @@ exec "$PY" -m chemiker.rl.launch_contain \
      --sigma "$SIGMA" --lr "$LR" \
      --checkpoint-every "$CKPT_EVERY" --max-wall-seconds "$MAX_WALL" \
      --output "$ATTEMPT/rl_uv_nontoxic.pt"
+RC=$?
+
+# On a PUBLISHED run, execute + persist the held-out FINAL-vs-BASE report under the published
+# prefix (REPORTING ONLY — fresh fixed-N/seed generation, not the RL dataplane). A report failure
+# does NOT un-publish the already-validated model.
+if [ "$RC" -eq 0 ] && [ -e "$PUBLISH_BASE".PUBLISHED.json ]; then
+  "$PY" scripts/case_b_heldout_eval.py \
+    --final "$PUBLISH_BASE" --final-vocab "$PUBLISH_BASE".vocab.json \
+    --base "$BASE" --base-vocab "$VOCAB" \
+    --heldout "$HELDOUT" --training-ref "$REF" \
+    --out "$PUBLISH_BASE".heldout_eval.json --samples-dir "$PUBLISH_DIR" \
+    || echo "WARN: held-out eval report failed (model already published)" >&2
+fi
+exit "$RC"

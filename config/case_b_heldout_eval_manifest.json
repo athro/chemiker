@@ -19,6 +19,13 @@
     "scope_caveat": "21 approved filters only (3 salt/inorganic rows excluded); enough for held-out homing/exact-copy reporting, NOT calibration breadth. A broader strong/weak-absorber held-out set is deferred (declared, not silently dropped)."
   },
   "scorer": "scripts/case_b_heldout_eval.py",
+  "frozen_protocol": {
+    "kind": "FINAL-vs-BASE homing from a FRESH fixed-N/fixed-seed generation (NOT the training-trajectory presentations)",
+    "n": 2000,
+    "seed": 20260906,
+    "generation": {"temperature": 1.0, "top_k": 0, "top_p": 1.0, "max_length": "from the model"},
+    "matched_base": "an identically-configured sample from the unadapted Stage-1 base"
+  },
   "required_report_metrics": [
     "heldout_nn_homing_mean",
     "exact_copy_rate",
@@ -26,5 +33,6 @@
     "unique_frac",
     "int_diversity"
   ],
-  "note": "Computed at full-run report time from the run's <output>.presentations.jsonl. The launcher SHA-pins this manifest and the held-out .smi so the reviewed evaluation basis is fixed before launch."
+  "reporting_only": "This is a post-run evaluation REPORT — not a reward term and not efficacy evidence.",
+  "note": "The launcher runs scripts/case_b_heldout_eval.py at completion, generating fresh samples from the FINAL published model + the matched base, scoring both vs the held-out set, and persisting <published>.heldout_eval.json (+ the two sample .smi and all hashes). The launcher SHA-pins this manifest, the scorer, the held-out set and the training reference so the reviewed evaluation basis is fixed before launch."
 }

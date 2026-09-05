@@ -126,38 +126,55 @@ def _publish(attempt_dir: Path, publish_base: Path, validator_report: dict) -> N
     LAST. Fails closed: no-clobber every target first; on ANY mid-move I/O failure, roll every
     already-moved file BACK to the attempt dir and raise PublishError so the caller quarantines
     (Pi blocker 4 — never leave partial files in the canonical publish dir)."""
+    from chemiker.training.checkpoint import sha256_file
     publish_dir = publish_base.parent
     publish_dir.mkdir(parents=True, exist_ok=True)
     name = publish_base.name
     produced = sorted(p for p in attempt_dir.iterdir()
                       if p.name == name or p.name.startswith(name + '.'))
-    for p in produced:                             # no-clobber BEFORE moving anything
-        if (publish_dir / p.name).exists():
-            raise FileExistsError(f'publish target already exists (no-clobber): {publish_dir / p.name}')
-    moved = []                                     # (dest_in_publish, original_in_attempt)
+    # an IMMUTABLE copy of the launch manifest is published under the canonical prefix (Pi
+    # launch-patch 3): <name>.launch_manifest.json, hashed + verified in the PUBLISHED record.
+    lm = attempt_dir / 'launch_manifest.json'
+    published_lm_name = (name + '.launch_manifest.json') if lm.exists() else None
+    targets = [publish_dir / p.name for p in produced]
+    if published_lm_name:
+        targets.append(publish_dir / published_lm_name)
+    for t in targets:                              # no-clobber ALL targets BEFORE touching anything
+        if t.exists():
+            raise FileExistsError(f'publish target already exists (no-clobber): {t}')
+    moved, copied = [], []
     try:
         for p in produced:
             dest = publish_dir / p.name
             shutil.move(str(p), str(dest))
             moved.append((dest, attempt_dir / p.name))
+        lm_sha = None
+        if lm.exists():
+            lm_sha = sha256_file(str(lm))
+            dest_lm = publish_dir / published_lm_name
+            shutil.copy2(str(lm), str(dest_lm))
+            copied.append(dest_lm)
+            if sha256_file(str(dest_lm)) != lm_sha:
+                raise OSError('published launch-manifest hash mismatch after copy')
     except Exception as e:
-        for dest, orig in reversed(moved):         # ROLLBACK — fail closed
+        for c in copied:                           # ROLLBACK — fail closed
+            try:
+                c.unlink()
+            except Exception:
+                pass
+        for dest, orig in reversed(moved):
             try:
                 shutil.move(str(dest), str(orig))
             except Exception:
                 pass
-        raise PublishError(f'mid-publication I/O failure, rolled back {len(moved)} file(s): {e}')
-    # immutable copy/hash of the launch manifest inside the PUBLISHED record (Pi blocker 3)
-    lm = attempt_dir / 'launch_manifest.json'
-    lm_sha = None
-    if lm.exists():
-        from chemiker.training.checkpoint import sha256_file
-        lm_sha = sha256_file(str(lm))
-    # COMPLETE/PUBLISHED marker written LAST (atomic) — this is the publication signal.
+        raise PublishError(f'mid-publication failure, rolled back {len(moved)} moved + '
+                           f'{len(copied)} copied: {e}')
+    # PUBLISHED marker written LAST (atomic) — the publication signal.
     _atomic_write_json(publish_dir / (name + '.PUBLISHED.json'),
                        {'status': 'PUBLISHED', 'model': name,
                         'validated': validator_report,
                         'published_files': [p.name for p in produced],
+                        'launch_manifest': published_lm_name,
                         'launch_manifest_sha256': lm_sha})
 
 
@@ -253,10 +270,10 @@ def validate_inner_complete_and_hash(attempt_dir: Path, name: str) -> Optional[s
     for key, recorded in shas.items():
         if recorded is None:
             continue
-        suffix = _INNER_HASH_FILES.get(key)
-        if suffix is None:
-            continue
-        f = attempt_dir / (name + suffix)
+        if key not in _INNER_HASH_FILES:
+            # do NOT silently skip a recorded non-null hash we cannot map/verify (Pi launch-patch 3)
+            return f'inner manifest has an unknown non-null hash key: {key!r}'
+        f = attempt_dir / (name + _INNER_HASH_FILES[key])
         if not f.exists():
             return f'inner manifest records {key} but file is missing: {f.name}'
         if sha256_file(str(f)) != recorded:

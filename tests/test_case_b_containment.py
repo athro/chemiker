@@ -263,6 +263,37 @@ def test_inner_complete_hash_mismatch_rejected(tmp_path):
     assert validate_inner_complete_and_hash(a, NAME) is not None
 
 
+def test_inner_complete_unknown_hash_key_rejected(tmp_path):
+    # a recorded non-null hash key we cannot map must be REJECTED, not silently skipped (patch 3)
+    a = tmp_path / 'a'
+    a.mkdir()
+    (a / NAME).write_bytes(b'stub')
+    from chemiker.training.checkpoint import sha256_file
+    man = {'status': 'COMPLETE',
+           'sha256': {'model_pt': sha256_file(str(a / NAME)), 'mystery_blob': 'deadbeef' * 8}}
+    (a / (NAME + '.COMPLETE.json')).write_text(json.dumps(man))
+    err = validate_inner_complete_and_hash(a, NAME)
+    assert err and 'unknown' in err.lower()
+
+
+def test_publish_copies_immutable_launch_manifest(tmp_path):
+    attempt = tmp_path / 'attempt'
+    pub = tmp_path / 'pub' / NAME
+    code = (f'import pathlib; d=pathlib.Path({str(attempt)!r}); d.mkdir(parents=True,exist_ok=True);'
+            f'(d/{NAME!r}).write_text("w");'
+            f'(d/"launch_manifest.json").write_text(\'{{"case":"B","commit":"abc"}}\')')
+    outcome, loc = run_contained(
+        _cmd(code), attempt, pub, timeout_seconds=30.0,
+        validators=[_ok_validator()], quarantine_root=tmp_path / 'quar')
+    assert outcome == 'published'
+    published_manifest = pub.parent / (NAME + '.launch_manifest.json')
+    assert published_manifest.exists()                        # immutable copy under published prefix
+    import hashlib
+    rec = json.loads((pub.parent / (NAME + '.PUBLISHED.json')).read_text())
+    assert rec['launch_manifest'] == NAME + '.launch_manifest.json'
+    assert rec['launch_manifest_sha256'] == hashlib.sha256(published_manifest.read_bytes()).hexdigest()
+
+
 def test_inner_complete_missing_rejected(tmp_path):
     a = tmp_path / 'a'
     a.mkdir()

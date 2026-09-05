@@ -33,7 +33,8 @@ def check(model_path: str, objectives_yaml: str, manifest_out: str,
           min_validity: float = 0.9, *, expect_active: int = 8, rag_term: str = 'uv',
           report_only=('largest_conjugated_system',),
           require_endpoints=('skin', 'carcinogenicity'),
-          min_coverage: float = 0.95, min_unique: float = 0.20) -> int:
+          min_coverage: float = 0.95, min_unique: float = 0.20,
+          smoke_label: str = 'case_b_uv_all_soft') -> int:
     """Generic all-soft matching-smoke assertion (Case B defaults: uv RAG + lcs report-only).
     Case A passes rag_term='bee', report_only=(). Enforces the SAME endpoint contract as the
     launcher (Pi blocker 5): each required endpoint must emit finite des_/raw_/abstain_/ad_ with
@@ -61,7 +62,7 @@ def check(model_path: str, objectives_yaml: str, manifest_out: str,
     # run-side: the COMPLETE manifest
     if not comp.exists():
         record('run_complete', False, f'missing {comp.name}')
-        return _emit(manifest_out, checks, model_path)
+        return _emit(manifest_out, checks, model_path, smoke_label)
     man = json.loads(comp.read_text())
     record('run_complete', man.get('status') == 'COMPLETE', man.get('status'))
     ident = man.get('run_identity') or {}
@@ -96,12 +97,12 @@ def check(model_path: str, objectives_yaml: str, manifest_out: str,
            f"int_diversity={after.get('int_diversity')}")
     record('ckpt_or_model_written', ckpt.exists() or model.exists(),
            f'ckpt={ckpt.exists()} model={model.exists()}')
-    return _emit(manifest_out, checks, model_path)
+    return _emit(manifest_out, checks, model_path, smoke_label)
 
 
-def _emit(manifest_out: str, checks: dict, model_path: str) -> int:
+def _emit(manifest_out: str, checks: dict, model_path: str, smoke_label: str) -> int:
     passed = all(c['ok'] for c in checks.values())
-    manifest = {'smoke': 'case_b_uv_all_soft', 'model': model_path,
+    manifest = {'smoke': smoke_label, 'model': model_path,
                 'status': 'PASS' if passed else 'FAIL', 'checks': checks}
     Path(manifest_out).write_text(json.dumps(manifest, indent=2))
     print(json.dumps(manifest, indent=2))
@@ -125,6 +126,7 @@ def main(argv=None):
     p.add_argument('--require-endpoint', action='append', default=None)
     p.add_argument('--min-coverage', type=float, default=0.95)
     p.add_argument('--min-unique', type=float, default=0.20)
+    p.add_argument('--smoke-label', default='case_b_uv_all_soft')
     args = p.parse_args(argv if argv is not None else sys.argv[1:])
     if args.no_report_only:
         report_only = []
@@ -137,7 +139,8 @@ def main(argv=None):
     return check(args.model, args.objectives, args.manifest_out, min_validity=args.min_validity,
                  expect_active=args.expect_active, rag_term=args.rag_term,
                  report_only=report_only, require_endpoints=endpoints,
-                 min_coverage=args.min_coverage, min_unique=args.min_unique)
+                 min_coverage=args.min_coverage, min_unique=args.min_unique,
+                 smoke_label=args.smoke_label)
 
 
 if __name__ == '__main__':

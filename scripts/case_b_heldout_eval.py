@@ -1,31 +1,33 @@
 #!/usr/bin/env python3
 """
-Case-B held-out evaluation (wispa-Pi 2026-09-05 blocker 6) — for the FULL-RUN completion report.
+Held-out FINAL-vs-BASE evaluation report (wispa-Pi launch-patch items 1-2). REPORTING ONLY —
+this is a post-run report, NOT a reward term, NOT efficacy evidence, and it does NOT touch the RL
+dataplane (it uses the existing frozen models + the existing generation API).
 
-The inner before/after reward eval only measures the TRAINING RAG store (the 1,765-row DFT-labelled
-uv_high homing set). Pi requires the full-run report to also measure homing against a DISJOINT, FROZEN
-held-out set of real approved filters, plus exact-copy rate, validity, uniqueness and diversity.
+The FROZEN protocol (pinned here + recorded in every report): draw a fresh, fixed-N, fixed-seed
+sample from the FINAL published model AND an identically-configured MATCHED-BASE sample, persist
+both, and score each against a disjoint held-out reference:
+  * heldout_nn_homing_mean : mean nearest-neighbour ECFP4 Tanimoto (generated -> held-out)
+  * exact_copy_rate        : fraction of generated whose InChIKey is IN the held-out set
+  * validity, unique_frac, int_diversity
+Records sha256 of: final model+vocab, base model+vocab, training reference, held-out reference,
+and BOTH persisted sample files. `delta` = final - base. Contrast sets are scored but marked
+contrast-only (Case A: moderate/oral cohorts).
 
-Held-out set: data/RAG/UV_filters/stda_pilot_frozen_v1.smi — the 21 EU Annex VI approved organic UV
-filters (git-tracked, version-pinned, SHA-256 e5a61900...). It is disjoint from the 1,765-row training
-reference (0 InChIKey and 0 connectivity-first-block overlap; asserted here at load). This does NOT change
-the authorized training reference.
-
-Metrics over the generated VALID set vs the held-out set:
-  * heldout_nn_homing   : mean nearest-neighbour ECFP4 Tanimoto (generated -> held-out) — homing quality
-  * exact_copy_rate     : fraction of generated whose InChIKey is IN the held-out set — memorisation guard
-  * validity, unique_frac, int_diversity : standard generation-quality metrics
-
-Usage (full-run report):
-  python scripts/case_b_heldout_eval.py --generated <run>.presentations.jsonl \
-      --heldout data/RAG/UV_filters/stda_pilot_frozen_v1.smi --out heldout_eval.json
-`--generated` may be a .presentations.jsonl (reads the `smiles` field) or a plain .smi/.txt.
+Usage (wired into the launchers post-completion):
+  python scripts/case_b_heldout_eval.py --final <pub>.pt --final-vocab <pub>.pt.vocab.json \
+      --base BASE.pt --base-vocab BASE.vocab.json --heldout HELD.smi --training-ref TRAIN.smi \
+      [--contrast moderate=contact_contrast_bands.smi --contrast oral=oral_strict.smi] \
+      --out <pub>.pt.heldout_eval.json --samples-dir <pub_dir>
 """
 
 import argparse
+import hashlib
 import json
+import random
 from pathlib import Path
 
+import numpy as np
 from rdkit import Chem
 from rdkit import DataStructs
 from rdkit.Chem import AllChem
@@ -33,61 +35,49 @@ from rdkit import RDLogger
 
 RDLogger.DisableLog('rdApp.*')
 
-TRAINING_REF_SHA256 = 'e813670b1e1ffe1228e926700f887d150c5def614043a4e4a660ecb22e3be591'
-HELDOUT_SHA256 = 'e5a61900aeb7a6905cc1b9c2fa03d05c2480353666d5bb5b903807889c9e93dd'
+# ---- FROZEN evaluation protocol (pinned; recorded in every report) ----
+FROZEN_N = 2000
+FROZEN_SEED = 20260906
+FROZEN_GEN = {'temperature': 1.0, 'top_k': 0, 'top_p': 1.0}   # max_length from the model
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for c in iter(lambda: fh.read(1 << 20), b''):
+            h.update(c)
+    return h.hexdigest()
 
 
 def _read_smiles(path: Path):
     out = []
-    if path.suffix == '.jsonl':
-        for ln in path.read_text().splitlines():
-            ln = ln.strip()
-            if not ln:
-                continue
-            try:
-                out.append(json.loads(ln).get('smiles'))
-            except Exception:
-                pass
-    else:
-        for ln in path.read_text().splitlines():
-            ln = ln.strip()
-            if ln and not ln.startswith('#'):
-                out.append(ln.split('\t')[0].split()[0])
-    return [s for s in out if s]
+    for ln in Path(path).read_text().splitlines():
+        ln = ln.strip()
+        if ln and not ln.startswith('#'):
+            out.append(ln.split('\t')[0].split()[0])
+    return out
 
 
-def _fp(smiles):
+def _fp_ik(smiles):
     m = Chem.MolFromSmiles(smiles) if smiles else None
     if m is None:
-        return None, None
-    return AllChem.GetMorganFingerprintAsBitVect(m, 2, 2048), Chem.MolToInchiKey(m)
+        return None, None, None
+    return AllChem.GetMorganFingerprintAsBitVect(m, 2, 2048), Chem.MolToInchiKey(m), Chem.MolToSmiles(m)
 
 
-def evaluate(generated_path: Path, heldout_path: Path) -> dict:
-    gen = _read_smiles(generated_path)
-    held = _read_smiles(heldout_path)
-    held_fps, held_keys = [], set()
-    for s in held:
-        fp, ik = _fp(s)
-        if fp is not None:
-            held_fps.append(fp)
-            held_keys.add(ik)
-
+def _score(gen_smiles, heldout_fps, heldout_keys):
+    """Pure metrics for a generated SMILES list vs a held-out reference (fingerprints + InChIKeys).
+    No model / GPU — unit-testable."""
     valid_fps, valid_keys, canon = [], [], []
-    for s in gen:
-        fp, ik = _fp(s)
+    for s in gen_smiles:
+        fp, ik, cn = _fp_ik(s)
         if fp is not None:
             valid_fps.append(fp)
             valid_keys.append(ik)
-            canon.append(Chem.MolToSmiles(Chem.MolFromSmiles(s)))
-    n_gen, n_valid = len(gen), len(valid_fps)
-
-    nn = []
-    for fp in valid_fps:
-        if held_fps:
-            nn.append(max(DataStructs.BulkTanimotoSimilarity(fp, held_fps)))
-    exact = sum(1 for k in valid_keys if k in held_keys)
-    # internal diversity over distinct
+            canon.append(cn)
+    n_gen, n_valid = len(gen_smiles), len(valid_fps)
+    nn = [max(DataStructs.BulkTanimotoSimilarity(fp, heldout_fps)) for fp in valid_fps] if heldout_fps else []
+    exact = sum(1 for k in valid_keys if k in heldout_keys)
     uniq = list(dict.fromkeys(canon))
     div_fps = [AllChem.GetMorganFingerprintAsBitVect(Chem.MolFromSmiles(s), 2, 2048) for s in uniq]
     tot, cnt = 0.0, 0
@@ -95,7 +85,6 @@ def evaluate(generated_path: Path, heldout_path: Path) -> dict:
         for sim in DataStructs.BulkTanimotoSimilarity(div_fps[i], div_fps[i + 1:]):
             tot += (1.0 - sim)
             cnt += 1
-
     return {
         'n_generated': n_gen, 'n_valid': n_valid,
         'validity': (n_valid / n_gen) if n_gen else 0.0,
@@ -103,20 +92,103 @@ def evaluate(generated_path: Path, heldout_path: Path) -> dict:
         'int_diversity': (tot / cnt) if cnt else 0.0,
         'heldout_nn_homing_mean': (sum(nn) / len(nn)) if nn else 0.0,
         'exact_copy_rate': (exact / n_valid) if n_valid else 0.0,
-        'heldout_n': len(held_fps),
     }
+
+
+def _heldout_fps_keys(path):
+    fps, keys = [], set()
+    for s in _read_smiles(path):
+        fp, ik, _ = _fp_ik(s)
+        if fp is not None:
+            fps.append(fp)
+            keys.add(ik)
+    return fps, keys
+
+
+def _generate(model_path, vocab_path, n, seed, samples_out: Path):
+    """Fixed-seed/fixed-N generation from a checkpoint using the FROZEN protocol; persists the
+    canonical SMILES sample and returns (smiles_list, sample_sha256, max_length_used)."""
+    import torch
+    from chemiker.config import GenerationConfig
+    from chemiker.tokenizers import get_tokenizer
+    from chemiker.tokenizers.base import Vocabulary
+    from chemiker.models.transformer import TransformerGenerator
+    tok = get_tokenizer('smiles', canonical=True, isomeric=True)
+    tok.vocabulary = Vocabulary.load(str(vocab_path))
+    model = TransformerGenerator.load(str(model_path), tok)
+    max_len = getattr(model, 'max_seq_length', None) or getattr(
+        getattr(model, 'config', None), 'max_seq_length', 192)
+    random.seed(seed)
+    np.random.seed(seed & 0xFFFFFFFF)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    gc = GenerationConfig(num_samples=n, max_length=max_len, **FROZEN_GEN)
+    out = model.generate(num_samples=n, generation_config=gc)
+    smiles = list(out.sequences)
+    with open(samples_out, 'w') as f:
+        for s in smiles:
+            m = Chem.MolFromSmiles(s) if s else None
+            f.write((Chem.MolToSmiles(m) if m is not None else s) + '\n')
+    return smiles, _sha256(samples_out), max_len
+
+
+def evaluate_models(final, final_vocab, base, base_vocab, heldout, training_ref,
+                    contrasts, out_json: Path, samples_dir: Path) -> dict:
+    samples_dir.mkdir(parents=True, exist_ok=True)
+    held_fps, held_keys = _heldout_fps_keys(heldout)
+
+    final_smi_path = samples_dir / (Path(out_json).stem + '.final_sample.smi')
+    base_smi_path = samples_dir / (Path(out_json).stem + '.base_sample.smi')
+    final_smiles, final_sample_sha, max_len = _generate(final, final_vocab, FROZEN_N, FROZEN_SEED, final_smi_path)
+    base_smiles, base_sample_sha, _ = _generate(base, base_vocab, FROZEN_N, FROZEN_SEED, base_smi_path)
+
+    final_m = _score(final_smiles, held_fps, held_keys)
+    base_m = _score(base_smiles, held_fps, held_keys)
+    delta = {k: final_m[k] - base_m[k] for k in final_m if isinstance(final_m[k], float)}
+
+    contrast_out = {}
+    for label, path in (contrasts or {}).items():
+        c_fps, c_keys = _heldout_fps_keys(path)
+        contrast_out[label] = {
+            'contrast_only': True, 'reference': str(path), 'reference_sha256': _sha256(Path(path)),
+            'final': _score(final_smiles, c_fps, c_keys),
+            'base': _score(base_smiles, c_fps, c_keys),
+        }
+
+    report = {
+        'report_kind': 'held-out FINAL-vs-BASE homing (REPORTING ONLY — not a reward/efficacy claim)',
+        'frozen_protocol': {'n': FROZEN_N, 'seed': FROZEN_SEED, 'generation': FROZEN_GEN,
+                            'max_length_used': max_len},
+        'sha256': {
+            'final_model': _sha256(Path(final)), 'final_vocab': _sha256(Path(final_vocab)),
+            'base_model': _sha256(Path(base)), 'base_vocab': _sha256(Path(base_vocab)),
+            'training_reference': _sha256(Path(training_ref)) if training_ref else None,
+            'heldout_reference': _sha256(Path(heldout)),
+            'final_sample': final_sample_sha, 'base_sample': base_sample_sha,
+        },
+        'heldout_reference': str(heldout), 'training_reference': str(training_ref),
+        'final': final_m, 'base': base_m, 'delta_final_minus_base': delta,
+        'contrast_only': contrast_out,
+    }
+    Path(out_json).write_text(json.dumps(report, indent=2))
+    return report
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--generated', required=True)
-    p.add_argument('--heldout', default='data/RAG/UV_filters/stda_pilot_frozen_v1.smi')
-    p.add_argument('--out', default='case_b_heldout_eval.json')
+    p.add_argument('--final', required=True); p.add_argument('--final-vocab', required=True)
+    p.add_argument('--base', required=True); p.add_argument('--base-vocab', required=True)
+    p.add_argument('--heldout', required=True); p.add_argument('--training-ref', default=None)
+    p.add_argument('--contrast', action='append', default=[], help='label=path (contrast-only)')
+    p.add_argument('--out', required=True); p.add_argument('--samples-dir', default=None)
     args = p.parse_args()
-    res = evaluate(Path(args.generated), Path(args.heldout))
-    res['heldout_set'] = args.heldout
-    Path(args.out).write_text(json.dumps(res, indent=2))
-    print(json.dumps(res, indent=2))
+    contrasts = dict(c.split('=', 1) for c in args.contrast)
+    samples_dir = Path(args.samples_dir) if args.samples_dir else Path(args.out).parent
+    rep = evaluate_models(args.final, args.final_vocab, args.base, args.base_vocab,
+                          args.heldout, args.training_ref, contrasts, Path(args.out), samples_dir)
+    print(json.dumps({'final': rep['final'], 'base': rep['base'],
+                      'delta': rep['delta_final_minus_base']}, indent=2))
 
 
 if __name__ == '__main__':

@@ -43,6 +43,6 @@ timeout "$SMOKE_WALL" env CUDA_VISIBLE_DEVICES="$GPU" "$PY" scripts/finetune_rl.
   --output "$OUT" 2>&1 | tee "$SMOKEDIR/smoke.log"
 
 "$PY" scripts/smoke_case_b_check.py "$OUT" "$OBJ" "$MANIFEST" \
-  --min-validity 0.90 --rag-term bee --no-report-only \
+  --min-validity 0.90 --rag-term bee --no-report-only --smoke-label case_a_bee_all_soft \
   --require-endpoint skin --require-endpoint carcinogenicity --min-coverage 0.95 --min-unique 0.20
 echo "smoke manifest -> $MANIFEST" >&2

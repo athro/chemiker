@@ -23,16 +23,21 @@ _CODE = {
 SCRIPTS = {
     'scripts/launch_case_b_uv.sh': {
         **_CODE,
+        'EVAL_SHA': 'scripts/case_b_heldout_eval.py',
         'OBJ_SHA': 'config/objectives_case_b_uv_soft.yaml',
         'HELDOUT_SHA': 'data/RAG/UV_filters/stda_pilot_frozen_v1.smi',
         'HELDOUT_MANIFEST_SHA': 'config/case_b_heldout_eval_manifest.json',
     },
     'scripts/launch_case_a_bee.sh': {
         **_CODE,
+        'EVAL_SHA': 'scripts/case_b_heldout_eval.py',
         'OBJ_SHA': 'config/objectives_case_a_bee_soft.yaml',
         'REF_SHA': 'data/RAG/apistox/contact_strict_train.smi',
         'CSV_SHA': 'data/RAG/apistox/apistox.csv',
         'PROV_SHA': 'data/RAG/apistox/case_a_split_provenance.json',
+        'HELDOUT_SHA': 'data/RAG/apistox/contact_strict_heldout.smi',
+        'MODERATE_SHA': 'data/RAG/apistox/contact_contrast_bands.smi',
+        'ORAL_SHA': 'data/RAG/apistox/oral_strict.smi',
     },
     'scripts/smoke_case_b_uv.sh': {'OBJ_SHA': 'config/objectives_case_b_uv_soft.yaml'},
     'scripts/smoke_case_a_bee.sh': {
