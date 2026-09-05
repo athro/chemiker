@@ -20,6 +20,7 @@ import concurrent.futures as cf
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -151,6 +152,34 @@ def _loadavg1():
         return 0.0
 
 
+def _kill_pool_tree(ex):
+    """HARD-kill every worker process AND its descendants (xtb/stda) so a deadline/thermal abort
+    ACTUALLY stops compute (Pi item 3: a deadline that only stops WAITING, leaving workers burning
+    CPU, is worse than none). psutil for a recursive tree kill; else SIGKILL pid + process group."""
+    procs = list(getattr(ex, '_processes', {}).values())
+    try:
+        import psutil
+        for p in procs:
+            try:
+                pr = psutil.Process(p.pid)
+                for c in pr.children(recursive=True):
+                    try:
+                        c.kill()
+                    except psutil.Error:
+                        pass
+                pr.kill()
+            except psutil.Error:
+                pass
+    except ImportError:
+        for p in procs:
+            for killer in (lambda pid: os.kill(pid, signal.SIGKILL),
+                           lambda pid: os.killpg(os.getpgid(pid), signal.SIGKILL)):
+                try:
+                    killer(p.pid)
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
+
+
 def _max_cpu_temp_c():
     """Hottest CPU/package temperature (deg C) from /sys/class/thermal, or None if unreadable
     (Pi item 3: titan runs warm -> a real thermal monitor)."""
@@ -274,8 +303,10 @@ def run_pilot(frozen_list, out_dir, *, n_conformers=3, max_tautomers=4, sigma_ev
             for fut in fut2arg:
                 if not fut.done():
                     fut.cancel()
-            # non-blocking teardown; running species are bounded by their per-stage timeouts and
-            # each stage is its own process group (SIGKILL on timeout) -> no orphaned xtb/stda.
+            if aborted:
+                # deadline or thermal abort -> HARD-kill workers + their xtb/stda trees so compute
+                # actually STOPS now (the deadline FIRES), not just stops waiting.
+                _kill_pool_tree(ex)
             ex.shutdown(wait=False, cancel_futures=True)
 
     hard_fail, reason = (False, 'aborted') if aborted else decide_hard_fail(results, hard_fail_frac)

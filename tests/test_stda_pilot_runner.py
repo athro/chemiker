@@ -133,20 +133,33 @@ import time as _time
 
 
 def _sleep_runner(args):
+    import os as _os
     smi, name, params = args
-    _time.sleep(2.0)                                     # simulate a slow molecule
+    _time.sleep(3.0)                                     # simulate a slow molecule
+    d = _os.environ.get('STDA_TEST_MARKER_DIR')          # written ONLY if the worker survived
+    if d:
+        open(_os.path.join(d, f'done_{name}'), 'w').write('x')
     return _fake_runner(args)
 
 
-def test_real_global_wall_cap_pool_deadline(tmp_path):
+def test_real_global_wall_cap_kills_workers(tmp_path):
+    """The deadline must FIRE — actually kill the workers so compute stops (Pi item 3: a deadline
+    that leaves workers burning CPU is worse than none)."""
     import json
-    out = tmp_path / 'p'
-    with pytest.raises(SystemExit):
-        R.run_pilot(_mini_frozen(tmp_path), str(out), workers=2, runner=_sleep_runner,
-                    global_wall_seconds=0.5)             # deadline < the 2s sleepers
-    man = json.loads((out / 'run_manifest.json').read_text())
-    assert man['status'] == 'ABORTED'
-    assert 'real deadline' in (man['aborted'] or '')    # enforced by as_completed(timeout), not post-hoc
+    import os as _os
+    mk = tmp_path / 'mk'; mk.mkdir()
+    _os.environ['STDA_TEST_MARKER_DIR'] = str(mk)
+    try:
+        out = tmp_path / 'p'
+        with pytest.raises(SystemExit):
+            R.run_pilot(_mini_frozen(tmp_path), str(out), workers=2, runner=_sleep_runner,
+                        global_wall_seconds=0.5)         # deadline << the 3s sleepers
+        man = json.loads((out / 'run_manifest.json').read_text())
+        assert man['status'] == 'ABORTED' and 'real deadline' in (man['aborted'] or '')
+        _time.sleep(4.0)                                 # > 3s: survivors WOULD have written markers
+        assert list(mk.iterdir()) == [], 'workers were NOT killed at the deadline (compute continued)'
+    finally:
+        _os.environ.pop('STDA_TEST_MARKER_DIR', None)
 
 
 def test_thermal_startup_gate_refuses_when_hot(tmp_path):

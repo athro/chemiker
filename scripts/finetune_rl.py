@@ -67,12 +67,22 @@ def parse_args():
                    help='resume from an RL checkpoint (<output>.ckpt.pt); continues the step count')
     p.add_argument('--force', action='store_true',
                    help='overwrite existing outputs (skip the collision preflight)')
+    p.add_argument('--seed', type=int, default=0,
+                   help='seed torch/numpy/random before build+train (deterministic fresh runs; a '
+                        'resume restores the checkpoint RNG so it is bitwise-exact regardless)')
     return p.parse_args()
 
 
 def main():
     args = parse_args()
     device = torch.device(args.device)
+    # deterministic fresh runs (a resume overrides RNG from the checkpoint) — Pi CLI-resume proof.
+    import random as _random
+    import numpy as _np
+    _random.seed(args.seed); _np.random.seed(args.seed & 0xFFFFFFFF)
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
 
     # --- output-collision + atomic lock preflight (Pi blocker 5) ---
     out = Path(args.output)
@@ -142,11 +152,21 @@ def main():
                           timeout=10).stdout.strip()
     except Exception:
         _commit = None
+    _opt = rl_cfg.optimization
     trainer.run_identity = {
         'base_sha256': sha256_file(args.base),
         'vocab_sha256': sha256_file(vocab_path) if Path(vocab_path).exists() else None,
         'objectives_sha256': sha256_file(args.objectives),
         'git_commit': _commit,
+        # COMPLETE identity (Pi item 2): the EFFECTIVE optimization params (post CLI-override) +
+        # seed + device, so a resume with any changed hyperparameter is refused — the YAML sha
+        # alone would miss --steps/--sigma/--lr/--batch-size overrides.
+        'seed': int(args.seed),
+        'device': str(device),
+        'opt': {'algorithm': _opt.algorithm, 'sigma': _opt.sigma, 'steps': _opt.steps,
+                'batch_size': _opt.batch_size, 'learning_rate': _opt.learning_rate,
+                'temperature': _opt.temperature, 'max_length': _opt.max_length,
+                'top_k': _opt.top_k, 'top_p': _opt.top_p},
     }
 
     start_step = trainer.load_checkpoint(args.resume) if args.resume else 0

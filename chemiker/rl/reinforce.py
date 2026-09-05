@@ -130,9 +130,24 @@ class MolecularRLTrainer:
 
     @torch.no_grad()
     def evaluate(self, num_samples: int = 200) -> Dict[str, float]:
-        self.agent.eval()
-        gen = self.agent.generate(num_samples=num_samples, generation_config=self._gen_config())
-        return self.reward_fn.evaluate(gen.sequences)
+        # RNG-NEUTRAL (Pi CLI-resume fix): snapshot + restore every RNG stream around the diagnostic
+        # generation so the before/after evals NEVER perturb the training RNG. Without this the CLI's
+        # pre-train `before` eval shifts the restored RNG on resume -> a non-bitwise resume.
+        _t = torch.get_rng_state()
+        _c = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
+        _n = np.random.get_state()
+        _p = random.getstate()
+        try:
+            self.agent.eval()
+            gen = self.agent.generate(num_samples=num_samples,
+                                      generation_config=self._gen_config())
+            return self.reward_fn.evaluate(gen.sequences)
+        finally:
+            torch.set_rng_state(_t)
+            if _c is not None:
+                torch.cuda.set_rng_state_all(_c)
+            np.random.set_state(_n)
+            random.setstate(_p)
 
     # ---- checkpoint / resume (Gate-3 runtime controls, Pi blocker 5) ----
     @staticmethod
