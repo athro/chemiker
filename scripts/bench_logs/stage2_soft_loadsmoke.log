@@ -1,0 +1,85 @@
+2026-09-05 01:02:35.725 | INFO     | chemiker.tokenizers.base:load:139 - Loaded vocabulary (128 tokens) from /data/chemiker/data/pubchem_stage1/pubchem_ar_stage1.vocab.json
+2026-09-05 01:02:36.904 | INFO     | chemiker.models.transformer:__init__:140 - TransformerGenerator: 99,477,504 parameters, vocab=128, d=768, layers=14, heads=12
+2026-09-05 01:02:36.942 | INFO     | chemiker.models.base:load:91 - Model loaded from /data/chemiker/data/pubchem_stage1/pubchem_ar_stage1.best.pt
+2026-09-05 01:02:38.180 | INFO     | chemiker.models.transformer:__init__:140 - TransformerGenerator: 99,477,504 parameters, vocab=128, d=768, layers=14, heads=12
+2026-09-05 01:02:38.220 | INFO     | chemiker.models.base:load:91 - Model loaded from /data/chemiker/data/pubchem_stage1/pubchem_ar_stage1.best.pt
+2026-09-05 01:02:38.227 | INFO     | chemiker.config:load_rl_config:562 - Loaded RL config from config/objectives_pubchem_safe_stage2_soft.yaml: 7 objectives, 0 constraints
+2026-09-05 01:02:38.236 | INFO     | chemiker.config:load_config:546 - Loaded configuration from config/default_config.yaml
+[0;93m2026-09-05 01:02:40.989595051 [W:onnxruntime:Default, device_discovery.cc:283 GetGpuDevices] Failed to detect devices under "/sys/class/drm/card0": device_discovery.cc:93 ReadFileContents Failed to open file: "/sys/class/drm/card0/device/vendor"[m
+2026-09-05 01:02:41.204 | INFO     | chemiker.oracles.jaqpot_oracle:__init__:192 - JaqpotOracle: authenticated (mode=offline)
+2026-09-05 01:02:41.205 | INFO     | chemiker.rl.builders:build_reward_function:43 - Jaqpot oracle enabled (mode=offline, models=['2081', '2082'])
+2026-09-05 01:02:42.969 | INFO     | chemiker.oracles.jaqpot_oracle:_offline_model:270 - Loaded Jaqpot model 2082 from disk cache (data/cache/jaqpot/2082.pkl)
+2026-09-05 01:02:43.214 | INFO     | chemiker.oracles.jaqpot_oracle:_offline_model:270 - Loaded Jaqpot model 2081 from disk cache (data/cache/jaqpot/2081.pkl)
+2026-09-05 01:02:44.750 | INFO     | chemiker.rl.reinforce:train:112 - RL fine-tuning: 2 steps, batch=16, sigma=80.0, lr=0.0001, device=cuda
+2026-09-05 01:02:46.239 | INFO     | chemiker.rl.reinforce:train:162 - RL step 1/2 | loss=2918.914 | mean_reward=0.674 | max_reward=0.739 | frac>0=1.00 | uniq_gen[step=16 new=16 total=16]
+2026-09-05 01:02:48.399 | INFO     | chemiker.rl.reinforce:train:169 - RL unique generated molecules (valid, canonical) over 2 steps: 32
+2026-09-05 01:02:50.906 | INFO     | chemiker.models.base:save:82 - Model saved to /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_soft_smoke/soft_SMOKE.pt
+2026-09-05 01:02:50.906 | INFO     | chemiker.tokenizers.base:save:129 - Saved vocabulary (128 tokens) to /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_soft_smoke/soft_SMOKE.vocab.json
+================================================================
+  Chemiker Stage-2 — RL multi-objective fine-tuning
+================================================================
+  Base: /data/chemiker/data/pubchem_stage1/pubchem_ar_stage1.best.pt (99,477,504 params)
+  Constraints: []
+  Objectives : skin(minimize)x1.0, carcinogenicity(minimize)x1.0, molecular_weight(band)x0.5, num_rings(sigmoid)x0.3, NumRadicalElectrons(sigmoid)x0.3, qed(maximize)x0.3, sa(minimize)x0.3
+
+--- Before fine-tuning ---
+    mean_reward       : 0.715
+    n_active_objectives: 7.000
+    validity          : 1.000
+    constraints_ok    : 1.000
+    des_skin          : 0.619
+    raw_skin          : 0.381
+    des_carcinogenicity: 0.614
+    raw_carcinogenicity: 0.386
+    des_molecular_weight: 0.996
+    raw_molecular_weight: 382.761
+    des_num_rings     : 0.936
+    raw_num_rings     : 2.562
+    des_NumRadicalElectrons: 0.881
+    raw_NumRadicalElectrons: 0.000
+    des_qed           : 0.592
+    raw_qed           : 0.592
+    des_sa            : 0.632
+    raw_sa            : 2.841
+
+--- Fine-tuning (2 steps) ---
+
+--- After fine-tuning ---
+    mean_reward       : 0.687  (-0.027)
+    n_active_objectives: 7.000  (+0.000)
+    validity          : 1.000  (+0.000)
+    constraints_ok    : 1.000  (+0.000)
+    des_skin          : 0.593  (-0.026)
+    raw_skin          : 0.407  (+0.026)
+    des_carcinogenicity: 0.565  (-0.049)
+    raw_carcinogenicity: 0.435  (+0.049)
+    des_molecular_weight: 0.985  (-0.011)
+    raw_molecular_weight: 380.169  (-2.592)
+    des_num_rings     : 0.895  (-0.041)
+    raw_num_rings     : 2.875  (+0.312)
+    des_NumRadicalElectrons: 0.881  (+0.000)
+    raw_NumRadicalElectrons: 0.000  (+0.000)
+    des_qed           : 0.600  (+0.008)
+    raw_qed           : 0.600  (+0.008)
+    des_sa            : 0.599  (-0.033)
+    raw_sa            : 3.007  (+0.167)
+
+  Saved fine-tuned model -> /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_soft_smoke/soft_SMOKE.pt
+
+  Sample molecules:
+    CC(C)N1CC2CCCC21CN(C)C
+    O=C(c1cccnc1)N(CCCl)CC(F)F
+    Cc1nn(C)cc1CN1CCC(N2CCNCC2)C1.Cl.Cl
+    CC(C)(C)c1[c-]c2c(cc1C(C)(C)C)-c1ccc(C(C)(C)C)cc1C2.[CH2-]c1ccccc1.[CH2-]c1ccccc1.[Zr+2]=[CH]c1ccccc1
+    C=C(Nc1cc2cc(-c3cnn(C)c3)ccc2cn1)C(CC)(NC)c1ccc(-c2cnn(C)c2)cc1
+    CN(Cc1cccs1)S(=O)(=O)c1cnc(Cl)s1
+    Cc1nnc(-c2nc(C(=O)N3CCN(C(c4ccc(F)cc4)c4ccc(F)cc4)CC3)cs2)o1
+    COc1ccc(Nc2nccc(NCCCN(C)C)n2)cc1
+    COCCNC(=O)CSc1nc(N)cc(N)n1
+    CCC(CCC(C)(CC(C)C(=O)NCCS)C(CC(=O)OC)N(CC)CC)C(=O)N(CC)CC
+    O=C(OCc1nc2ccccc2o1)C1(c2ccc(Br)cc2)CCCC1
+    CNCC(O)c1ccc([N+](=O)[O-])c(Cl)c1
+    COc1ccc2ccccc2c1C1=C(Br)c2ccc(Br)cc2CB1O
+    CCc1cnc(CNc2ccc(F)cc2C#N)o1
+    O=C1N(C(=O)c2c(OCc3ccccc3)cccc2OCc2ccccc2)c2ccccc2C12OCCO2
+================================================================
