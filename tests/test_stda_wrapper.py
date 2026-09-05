@@ -244,3 +244,36 @@ def test_enumerate_species_respects_max_tautomers():
                                        max_tautomers=2))
     tauts = {tsmi for tsmi, _cid, _xyz in species}
     assert 1 <= len(tauts) <= 2
+
+
+# --- item 1: spectral safeguards (absolute bands / denominator / adversarial) --------
+def test_absolute_bands_and_denominator_emitted():
+    # a UVA line (370 nm) + a UVB line (305 nm): both band integrals present, ratio = uva/uvb.
+    exc = [(W.EV_TO_NM / 370.0, 1.0), (W.EV_TO_NM / 305.0, 1.0)]
+    m = W.compute_metrics(exc, sigma_ev=0.30)
+    assert m["uva_integral"] is not None and m["uvb_integral"] is not None
+    assert m["uva_integral"] >= 0.0 and m["uvb_integral"] >= 0.0
+    assert m["uva_uvb_ratio"] == pytest.approx(m["uva_integral"] / m["uvb_integral"], rel=1e-6)
+
+
+def test_uva_and_uvb_dominant_cases():
+    uva = W.compute_metrics([(W.EV_TO_NM / 375.0, 1.0)], sigma_ev=0.30)
+    assert uva["uva_integral"] > uva["uvb_integral"] and uva["uva_uvb_ratio"] > 1.0
+    uvb = W.compute_metrics([(W.EV_TO_NM / 300.0, 1.0)], sigma_ev=0.30)
+    assert uvb["uvb_integral"] > uvb["uva_integral"] and uvb["uva_uvb_ratio"] < 1.0
+
+
+def test_deep_uv_only_ratio_safeguard():
+    # a deep-UV line (180 nm): almost no absorbance in 290-400 -> the ABSOLUTE bands are still
+    # emitted (auditable), and a zero UVB denominator yields ratio None, never a divide blow-up.
+    m = W.compute_metrics([(W.EV_TO_NM / 180.0, 1.0)], sigma_ev=0.30)
+    assert m["uva_integral"] is not None and m["uvb_integral"] is not None
+    assert m["uva_uvb_ratio"] is None or m["uva_uvb_ratio"] >= 0.0
+
+
+def test_aggregate_emits_absolute_bands():
+    species = [{"tautomer_smiles": "a", "conformer_id": 0, "energy_hartree": -100.0,
+                "excitations": [(W.EV_TO_NM / 360.0, 1.0)], "converged": True,
+                "failure_reason": None}]
+    res = W.aggregate_species(species, sigma_ev=0.30)
+    assert res["uva_integral"] is not None and res["uvb_integral"] is not None

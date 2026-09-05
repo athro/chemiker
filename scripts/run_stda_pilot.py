@@ -22,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -107,13 +108,20 @@ def _worker_init(nice):
 
 
 def _run_one(args):
-    """Worker: run the full pilot pipeline for ONE molecule. Returns the aggregate dict."""
+    """Worker: run the full pilot pipeline for ONE molecule + a sigma-SENSITIVITY sweep (Pi item 4:
+    re-aggregate the SAME converged species at several broadening widths -> per-metric spread)."""
     smi, name, params = args
-    from chemiker.physics.stda_wrapper import stda_spectrum, StdaError
+    from chemiker.physics.stda_wrapper import stda_spectrum, aggregate_species, StdaError
     try:
         res = stda_spectrum(smi, n_conformers=params['n_conformers'], tautomers=True,
                             max_tautomers=params['max_tautomers'], sigma_ev=params['sigma_ev'],
                             boltzmann_level='gfn2_opt', timeouts=tuple(params['timeouts']))
+        sens = {}
+        for sg in params.get('sensitivity_sigmas', ()):
+            a = aggregate_species([dict(s) for s in res.get('species', [])], sg)  # copies (no mutate)
+            sens[str(sg)] = {k: a.get(k) for k in
+                             ('uva_uvb_ratio', 'f_weighted_mean_nm', 'sum_f_above_340', 'lambda_c_nm')}
+        res['sigma_sensitivity'] = sens
     except StdaError as e:
         res = {'input_smiles': smi, 'species': [], 'n_species_attempted': 0,
                'n_species_converged': 0, 'partial_failure': False,
@@ -122,37 +130,84 @@ def _run_one(args):
     return res
 
 
+def _atomic_write(path, text):
+    """Durable atomic write: temp -> flush+fsync -> rename -> fsync dir (Pi item 3)."""
+    path = str(path)
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write(text); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, path)
+    d = os.open(os.path.dirname(os.path.abspath(path)) or '.', os.O_RDONLY)
+    try:
+        os.fsync(d)
+    finally:
+        os.close(d)
+
+
+def _loadavg1():
+    try:
+        return os.getloadavg()[0]
+    except OSError:
+        return 0.0
+
+
+def _cost_summary(results):
+    """Aggregate per-stage timings across all converged species (Pi item 4)."""
+    stages = {'xtb_opt': [], 'xtb4stda': [], 'stda': []}
+    n_species = 0
+    for r in results:
+        for s in r.get('species', []):
+            t = s.get('timings') or {}
+            if t:
+                n_species += 1
+            for k in stages:
+                if k in t:
+                    stages[k].append(t[k])
+    def _stat(v):
+        return None if not v else {'n': len(v), 'mean_s': sum(v) / len(v),
+                                   'max_s': max(v), 'total_s': sum(v)}
+    return {'n_species_timed': n_species, 'per_stage': {k: _stat(v) for k, v in stages.items()}}
+
+
 def run_pilot(frozen_list, out_dir, *, n_conformers=3, max_tautomers=4, sigma_ev=0.30,
               workers=8, nice=10, species_timeouts=(240.0, 30.0, 30.0),
-              hard_fail_frac=0.20, runner=_run_one, dry_run=False):
+              hard_fail_frac=0.20, global_wall_seconds=3600.0, max_loadavg=None,
+              sensitivity_sigmas=(0.20, 0.30, 0.40), runner=_run_one, dry_run=False):
     out = Path(out_dir)
     for bad in _FORBIDDEN:
         if bad in str(out):
             raise SystemExit(f'refusing to write into a protected path ({bad}): {out}')
     mols = load_frozen_list(frozen_list)
     params = {'n_conformers': n_conformers, 'max_tautomers': max_tautomers,
-              'sigma_ev': sigma_ev, 'timeouts': list(species_timeouts)}
+              'sigma_ev': sigma_ev, 'timeouts': list(species_timeouts),
+              'sensitivity_sigmas': list(sensitivity_sigmas)}
     manifest = {
         'frozen_list': str(frozen_list), 'frozen_list_sha256': sha256_file(frozen_list),
         'n_molecules': len(mols), 'params': params, 'workers': workers, 'nice': nice,
-        'hard_fail_frac': hard_fail_frac, 'git_commit': _git_commit(),
-        'tools': tool_manifest(),
+        'hard_fail_frac': hard_fail_frac, 'global_wall_seconds': global_wall_seconds,
+        'max_loadavg': max_loadavg, 'git_commit': _git_commit(), 'tools': tool_manifest(),
     }
-    # fresh-dir no-clobber: refuse pre-existing pilot outputs.
+    # real load gate (Pi item 2): refuse to start on an overloaded host.
+    if max_loadavg is not None and _loadavg1() > max_loadavg:
+        raise SystemExit(f'loadavg {_loadavg1():.2f} > max_loadavg {max_loadavg}')
+
     out.mkdir(parents=True, exist_ok=True)
-    man_path = out / 'run_manifest.json'
+    man_path = out / 'run_manifest.json'      # written LAST = completion marker (Pi item 3)
     agg_path = out / 'aggregate.json'
-    if not dry_run:
-        for p in (man_path, agg_path):
-            if p.exists():
-                raise SystemExit(f'output collision (fresh dir required): {p}')
+    status_path = out / 'STATUS'
+    # fresh-dir no-clobber.
+    for p in (man_path, agg_path, status_path):
+        if p.exists():
+            raise SystemExit(f'output collision (fresh dir required): {p}')
     if dry_run:
         manifest['dry_run'] = True
-        man_path.write_text(json.dumps(manifest, indent=2, default=str))
+        manifest['status'] = 'DRY_RUN'
+        _atomic_write(man_path, json.dumps(manifest, indent=2, default=str))
         return manifest
 
     args = [(smi, name, params) for smi, name in mols]
-    results = []
+    results, t0, aborted = [], time.time(), None
+    ex = None
     if workers <= 1:
         stream = (runner(a) for a in args)              # serial (also the unit-test path)
     else:
@@ -162,25 +217,41 @@ def run_pilot(frozen_list, out_dir, *, n_conformers=3, max_tautomers=4, sigma_ev
     try:
         for res in stream:
             results.append(res)
-            (out / f'mol_{res["name"]}.json').write_text(json.dumps(res, indent=2, default=str))
+            _atomic_write(out / f'mol_{res["name"]}.json', json.dumps(res, indent=2, default=str))
+            if global_wall_seconds and (time.time() - t0) > global_wall_seconds:
+                aborted = f'global wall {global_wall_seconds}s exceeded after {len(results)} molecules'
+                break
+    except BaseException as e:                          # structured: any failure -> clean teardown
+        aborted = f'{type(e).__name__}: {e}'
     finally:
-        if workers > 1:
-            ex.shutdown()
+        if ex is not None:
+            # cancel queued work; running species are bounded by their per-stage timeouts, and
+            # each stage is its own process group (SIGKILL on timeout) so no orphaned xtb/stda.
+            ex.shutdown(wait=True, cancel_futures=True)
 
-    hard_fail, reason = decide_hard_fail(results, hard_fail_frac)
-    manifest['n_partial_failure'] = sum(1 for r in results if r.get('partial_failure'))
-    manifest['hard_fail'] = hard_fail
-    manifest['hard_fail_reason'] = reason
-    agg = [{'name': r['name'], 'uva_uvb_ratio': r.get('uva_uvb_ratio'),
+    hard_fail, reason = (False, 'aborted') if aborted else decide_hard_fail(results, hard_fail_frac)
+    agg = [{'name': r['name'], 'uva_integral': r.get('uva_integral'),
+            'uvb_integral': r.get('uvb_integral'), 'uva_uvb_ratio': r.get('uva_uvb_ratio'),
             'f_weighted_mean_nm': r.get('f_weighted_mean_nm'),
             'sum_f_above_340': r.get('sum_f_above_340'), 'lambda_c_nm': r.get('lambda_c_nm'),
-            'lambda_max_nm': r.get('lambda_max_nm'),
+            'lambda_max_nm': r.get('lambda_max_nm'), 'sigma_sensitivity': r.get('sigma_sensitivity'),
             'n_species_converged': r.get('n_species_converged'),
             'partial_failure': r.get('partial_failure')} for r in results]
-    agg_path.write_text(json.dumps(agg, indent=2, default=str))
-    man_path.write_text(json.dumps(manifest, indent=2, default=str))
+    _atomic_write(agg_path, json.dumps(agg, indent=2, default=str))
+
+    status = 'ABORTED' if aborted else ('HARD_FAIL' if hard_fail else 'COMPLETE')
+    manifest.update({'status': status, 'aborted': aborted, 'wall_seconds': time.time() - t0,
+                     'n_completed': len(results),
+                     'n_partial_failure': sum(1 for r in results if r.get('partial_failure')),
+                     'hard_fail': hard_fail, 'hard_fail_reason': reason,
+                     'cost_summary': _cost_summary(results),
+                     'output_sha256': {'aggregate.json': sha256_file(agg_path)}})
+    _atomic_write(status_path, status + '\n')
+    _atomic_write(man_path, json.dumps(manifest, indent=2, default=str))   # LAST = marker
     if hard_fail:
         raise SystemExit(f'sTDA pilot HARD-FAIL: {reason}')
+    if aborted:
+        raise SystemExit(f'sTDA pilot ABORTED: {aborted}')
     return manifest
 
 
@@ -196,6 +267,12 @@ def parse_args():
     p.add_argument('--species-timeouts', default='240,30,30',
                    help='per-stage timeouts (s): xtb_opt,xtb4stda,stda (sum <= per-species cap)')
     p.add_argument('--hard-fail-frac', type=float, default=0.20)
+    p.add_argument('--global-wall-seconds', type=float, default=3600.0,
+                   help='GLOBAL pilot wall cap (s); exceeding it aborts NEW work (Pi item 2)')
+    p.add_argument('--max-loadavg', type=float, default=None,
+                   help='refuse to start if the 1-min loadavg exceeds this (real thermal/load gate)')
+    p.add_argument('--sensitivity-sigmas', default='0.20,0.30,0.40',
+                   help='broadening widths for the per-metric sigma-sensitivity sweep (Pi item 4)')
     p.add_argument('--dry-run', action='store_true',
                    help='validate inputs + write the manifest/plan only (no QM run)')
     return p.parse_args()
@@ -204,11 +281,13 @@ def parse_args():
 def main():
     a = parse_args()
     to = tuple(float(x) for x in a.species_timeouts.split(','))
+    sig = tuple(float(x) for x in a.sensitivity_sigmas.split(','))
     man = run_pilot(a.frozen_list, a.out_dir, n_conformers=a.n_conformers,
                     max_tautomers=a.max_tautomers, sigma_ev=a.sigma_ev, workers=a.workers,
                     nice=a.nice, species_timeouts=to, hard_fail_frac=a.hard_fail_frac,
-                    dry_run=a.dry_run)
-    print(json.dumps({k: man[k] for k in ('n_molecules', 'params', 'git_commit')
+                    global_wall_seconds=a.global_wall_seconds, max_loadavg=a.max_loadavg,
+                    sensitivity_sigmas=sig, dry_run=a.dry_run)
+    print(json.dumps({k: man[k] for k in ('status', 'n_molecules', 'params', 'git_commit')
                       if k in man}, indent=2, default=str))
 
 

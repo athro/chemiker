@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -91,16 +92,28 @@ def run_subprocess(argv, cwd, env, timeout: float) -> subprocess.CompletedProces
                                (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
         except (ValueError, OSError):
             pass
+    def _pre():  # pragma: no cover - POSIX only, exercised live
+        os.setsid()          # own process group so we can kill the WHOLE tree on timeout
+        _unlimit_stack()
+    proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, preexec_fn=_pre)
     try:
-        proc = subprocess.run(argv, cwd=str(cwd), env=env, timeout=timeout,
-                              capture_output=True, text=True,
-                              preexec_fn=_unlimit_stack)
+        out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        # kill the ENTIRE process group -> no orphaned xtb/stda/OMP children (Pi item 2).
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            proc.kill()
+        try:
+            proc.communicate(timeout=10)
+        except Exception:
+            pass
         raise StdaTimeout(f"{Path(argv[0]).name} exceeded {timeout}s on {cwd}") from exc
     if proc.returncode != 0:
-        tail = "\n".join(proc.stdout.splitlines()[-8:])
+        tail = "\n".join((out or "").splitlines()[-8:])
         raise StdaError(f"{Path(argv[0]).name} exit {proc.returncode}: {tail}")
-    return proc
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout=out, stderr=None)
 
 
 # --- tda.dat parsing (pure, offline-testable) -------------------------------
@@ -180,8 +193,8 @@ def compute_metrics(exc: list[tuple[float, float]], sigma_ev: float) -> dict:
     sum f>340) plus secondary lambda_c and diagnostic lambda_max / leading_f."""
     bright = [(e, f) for e, f in exc if f > 0.0]
     if not bright:
-        return {k: None for k in ("uva_uvb_ratio", "f_weighted_mean_nm",
-                                   "sum_f_above_340", "lambda_c_nm",
+        return {k: None for k in ("uva_uvb_ratio", "uva_integral", "uvb_integral",
+                                   "f_weighted_mean_nm", "sum_f_above_340", "lambda_c_nm",
                                    "lambda_max_nm", "leading_f")}
     grid = [280.0 + 0.5 * i for i in range(int((500.0 - 280.0) / 0.5) + 1)]
     a = _gaussian_spectrum(bright, sigma_ev, grid)
@@ -207,6 +220,10 @@ def compute_metrics(exc: list[tuple[float, float]], sigma_ev: float) -> dict:
             cum += seg
     lead = max(bright, key=lambda p: p[1])
     return {
+        # ABSOLUTE band integrals exposed alongside the ratio (Pi item 1): a ratio built on a
+        # near-zero UVB denominator is meaningless -> the denominator is emitted so it is auditable.
+        "uva_integral": uva,
+        "uvb_integral": uvb,                        # the ratio DENOMINATOR
         "uva_uvb_ratio": (uva / uvb) if uvb > 0 else None,
         "f_weighted_mean_nm": fw,
         "sum_f_above_340": sum_f_340,
@@ -228,8 +245,8 @@ def boltzmann_weights(energies_hartree, temperature_k: float) -> list[float]:
     return [r / z for r in raw]
 
 
-_LEAD_METRICS = ("uva_uvb_ratio", "f_weighted_mean_nm", "sum_f_above_340",
-                 "lambda_c_nm", "lambda_max_nm", "leading_f")
+_LEAD_METRICS = ("uva_integral", "uvb_integral", "uva_uvb_ratio", "f_weighted_mean_nm",
+                 "sum_f_above_340", "lambda_c_nm", "lambda_max_nm", "leading_f")
 
 
 def aggregate_species(species: list[dict], sigma_ev: float,
@@ -392,4 +409,19 @@ def stda_spectrum(smiles: str, *, n_conformers: int, tautomers: bool = True,
     result["input_smiles"] = smiles
     result["sigma_ev"] = sigma_ev
     result["boltzmann_level"] = boltzmann_level
+    # Explicit CONVENTION block (Pi item 1): the metrics are meaningless without their units +
+    # band edges + broadening basis. sigma_ev is a Gaussian broadening WIDTH in eV (NOT predictive
+    # uncertainty); the score is a DESIRABILITY, never a probability.
+    result["convention"] = {
+        "sigma_ev": sigma_ev,
+        "sigma_meaning": "Gaussian broadening width in eV (not predictive uncertainty)",
+        "uvb_band_nm": list(UVB_BAND),
+        "uva_band_nm": list(UVA_BAND),
+        "f_above_nm": F_ABOVE_NM,
+        "grid_nm": [280.0, 500.0, 0.5],
+        "units": {"wavelength": "nm", "band_integral": "sum_f * nm (trapezoid)",
+                  "oscillator_strength": "dimensionless"},
+        "lead_metrics": ["uva_uvb_ratio", "f_weighted_mean_nm", "sum_f_above_340"],
+        "secondary_diagnostics": ["lambda_c_nm", "lambda_max_nm", "leading_f"],
+    }
     return result

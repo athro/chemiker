@@ -50,8 +50,11 @@ def _fake_runner(args):
     conv = 0 if name == 'FAILME' else 2
     return {'input_smiles': smi, 'name': name, 'n_species_attempted': 2,
             'n_species_converged': conv, 'partial_failure': conv == 1,
-            'uva_uvb_ratio': 1.2, 'f_weighted_mean_nm': 345.0, 'sum_f_above_340': 0.8,
-            'lambda_c_nm': 360.0, 'lambda_max_nm': 350.0, 'species': []}
+            'uva_integral': 2.0, 'uvb_integral': 1.0, 'uva_uvb_ratio': 2.0,
+            'f_weighted_mean_nm': 345.0, 'sum_f_above_340': 0.8,
+            'lambda_c_nm': 360.0, 'lambda_max_nm': 350.0,
+            'sigma_sensitivity': {'0.2': {'uva_uvb_ratio': 1.9}, '0.4': {'uva_uvb_ratio': 2.1}},
+            'species': [{'timings': {'xtb_opt': 2.5, 'xtb4stda': 0.2, 'stda': 0.5}}]}
 
 
 def _mini_frozen(tmp_path):
@@ -92,3 +95,35 @@ def test_dry_run_writes_only_manifest(tmp_path):
     R.run_pilot(_mini_frozen(tmp_path), str(out), workers=1, runner=_fake_runner, dry_run=True)
     assert (out / 'run_manifest.json').exists()
     assert not (out / 'aggregate.json').exists()
+
+
+# --- items 2/3/4: global wall, marker-last, cost + sensitivity, output hashes ---------
+def test_manifest_is_marker_last_with_cost_sensitivity_and_hashes(tmp_path):
+    import json
+    out = tmp_path / 'p'
+    man = R.run_pilot(_mini_frozen(tmp_path), str(out), workers=1, runner=_fake_runner)
+    assert man['status'] == 'COMPLETE'
+    assert man['cost_summary']['per_stage']['xtb_opt']['n'] == 3      # one species/mol x3 mols
+    assert man['output_sha256']['aggregate.json'] and len(man['output_sha256']['aggregate.json']) == 64
+    agg = json.loads((out / 'aggregate.json').read_text())
+    assert all('sigma_sensitivity' in row and 'uva_integral' in row for row in agg)
+    # run_manifest.json is the completion marker (contains a final status).
+    assert json.loads((out / 'run_manifest.json').read_text())['status'] == 'COMPLETE'
+    assert (out / 'STATUS').read_text().strip() == 'COMPLETE'
+
+
+def test_global_wall_aborts_and_records_status(tmp_path):
+    import json
+    out = tmp_path / 'p'
+    with pytest.raises(SystemExit):
+        R.run_pilot(_mini_frozen(tmp_path), str(out), workers=1, runner=_fake_runner,
+                    global_wall_seconds=1e-9)                       # trips after the first molecule
+    man = json.loads((out / 'run_manifest.json').read_text())        # marker still written
+    assert man['status'] == 'ABORTED' and man['aborted']
+    assert man['n_completed'] >= 1
+
+
+def test_max_loadavg_gate_refuses_start(tmp_path):
+    with pytest.raises(SystemExit):
+        R.run_pilot(_mini_frozen(tmp_path), str(tmp_path / 'p'), workers=1, runner=_fake_runner,
+                    max_loadavg=-1.0)                               # impossible threshold -> refuse
