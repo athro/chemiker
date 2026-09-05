@@ -77,10 +77,14 @@ def main():
     # --- output-collision + atomic lock preflight (Pi blocker 5) ---
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
-    ckpt_path = out.with_suffix('.ckpt.pt')
+    # APPEND-semantics sidecar paths (Pi item 1): these MUST match the shell launchers' "$OUT.<sfx>"
+    # exactly (Path.with_suffix would REPLACE '.pt' and desync resume/no-clobber).
+    def _side(sfx):
+        return Path(str(out) + sfx)
+    ckpt_path = _side('.ckpt.pt')
     _resuming = bool(args.resume)
     if not _resuming and not args.force:
-        clash = [str(p) for p in (out, out.with_suffix('.vocab.json')) if p.exists()]
+        clash = [str(p) for p in (out, _side('.vocab.json'), ckpt_path) if p.exists()]
         if clash:
             raise SystemExit('Output collision (use --resume / --force): ' + ', '.join(clash))
     _lock = str(out) + '.lock'
@@ -169,18 +173,45 @@ def main():
     if trainer.stop_reason:
         print(f'\n  Stop trigger fired: {trainer.stop_reason}')
 
-    # persist provenance regardless of completion (Pi blocker B): full generated-sample set +
-    # per-endpoint diagnostic trajectory — not just 15 terminal examples.
+    import hashlib as _hl
     import json as _json
-    out.with_suffix('.samples.txt').write_text('\n'.join(trainer._recent_samples) + '\n')
-    out.with_suffix('.endpoint_history.json').write_text(
-        _json.dumps(trainer._endpoint_history, indent=2, default=str))
 
-    # Distinct completion semantics (Pi blocker B/E): an INCOMPLETE run (signal/wall/stop-trigger)
-    # is NOT promoted — the .ckpt.pt holds the state; resume via the resume launcher. Exit 75
+    def _atomic_write(path, text):
+        tmp = str(path) + '.tmp'
+        with open(tmp, 'w') as f:
+            f.write(text); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, str(path))
+        d = os.open(os.path.dirname(os.path.abspath(str(path))) or '.', os.O_RDONLY)
+        try:
+            os.fsync(d)
+        finally:
+            os.close(d)
+
+    def _sha(path):
+        h = _hl.sha256()
+        with open(path, 'rb') as fh:
+            for c in iter(lambda: fh.read(1 << 20), b''):
+                h.update(c)
+        return h.hexdigest()
+
+    # FULL per-presentation provenance (Pi item 4): one JSONL row per generated molecule (step,
+    # raw SMILES, validity, reward, raw endpoint values, AD, abstention) — every presentation,
+    # incl invalids/duplicates; NOT a deduped sorted sample. Written regardless of completion.
+    _atomic_write(_side('.presentations.jsonl'),
+                  '\n'.join(_json.dumps(p, default=str) for p in trainer._presentations) + '\n')
+    _atomic_write(_side('.endpoint_history.json'),
+                  _json.dumps(trainer._endpoint_history, indent=2, default=str))
+
+    # Distinct completion semantics (Pi blocker B/E): an INCOMPLETE run (signal/wall/stop-trigger/
+    # OOM) is NOT promoted — the .ckpt.pt holds the state; resume via the resume launcher. Exit 75
     # (EX_TEMPFAIL) so automation resumes rather than treating the run as finished.
     if not getattr(trainer, 'last_complete', False):
-        print('\n=== RUN INCOMPLETE — output NOT promoted; resume from the .ckpt.pt ===')
+        _atomic_write(_side('.INCOMPLETE.json'), _json.dumps(
+            {'status': 'INCOMPLETE', 'stop_reason': trainer.stop_reason,
+             'last_step': trainer.history[-1]['step'] if trainer.history else 0,
+             'n_presentations': len(trainer._presentations)}, indent=2, default=str))
+        print(f'\n=== RUN INCOMPLETE ({trainer.stop_reason}) — output NOT promoted; '
+              f'resume from {ckpt_path} ===')
         raise SystemExit(75)
 
     # after (COMPLETE only)
@@ -193,16 +224,24 @@ def main():
         print(f'    {k:18s}: {_fmt(v)}{tail}')
 
     agent.save(str(out))
-    tok.vocabulary.save(out.with_suffix('.vocab.json'))
-    out.with_suffix('.COMPLETE').write_text(f'step={trainer.history[-1]["step"] if trainer.history else 0}\n')
-    print(f'\n  Saved fine-tuned model -> {out}  (COMPLETE)')
-
-    # show some samples
-    gen = trainer.agent.generate(num_samples=15, generation_config=trainer._gen_config())
-    print('\n  Sample molecules:')
-    for s, ok in zip(gen.sequences, gen.is_valid):
-        if ok:
-            print(f'    {s}')
+    tok.vocabulary.save(_side('.vocab.json'))
+    # ATOMIC hash-bearing COMPLETION manifest (Pi item 4), written LAST as the completion marker.
+    manifest = {
+        'status': 'COMPLETE',
+        'final_step': trainer.history[-1]['step'] if trainer.history else 0,
+        'n_presentations': len(trainer._presentations),
+        'run_identity': trainer.run_identity,
+        'before_eval': before, 'after_eval': after,
+        'sha256': {
+            'model_pt': _sha(out),
+            'vocab_json': _sha(_side('.vocab.json')),
+            'presentations_jsonl': _sha(_side('.presentations.jsonl')),
+            'endpoint_history_json': _sha(_side('.endpoint_history.json')),
+            'checkpoint_pt': _sha(ckpt_path) if ckpt_path.exists() else None,
+        },
+    }
+    _atomic_write(_side('.COMPLETE.json'), _json.dumps(manifest, indent=2, default=str))
+    print(f'\n  Saved fine-tuned model -> {out}  (COMPLETE; manifest {_side(".COMPLETE.json")})')
     print('=' * 64)
 
 

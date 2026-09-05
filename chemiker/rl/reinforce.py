@@ -111,7 +111,9 @@ class MolecularRLTrainer:
         # Provenance persisted in the checkpoint (Pi blocker B): recent generated samples and the
         # per-endpoint diagnostic history over time (15 terminal examples are NOT provenance).
         self._recent_samples: List[str] = []
+        self._presentations: List[Dict] = []   # FULL per-presentation provenance (Pi item 4)
         self._endpoint_history: List[Dict] = []
+        self._best_reward = None                # monitor state (persisted for resume — Pi item 2)
         self._samples_cap = 5000
         self._stop_requested = False
         self.last_complete = False        # set by train(): COMPLETE vs INCOMPLETE run
@@ -170,7 +172,9 @@ class MolecularRLTrainer:
             'optimizer_state': self.optimizer.state_dict(),
             'history': self.history,
             'endpoint_history': self._endpoint_history,
+            'presentations': self._presentations,
             'samples': self._recent_samples,
+            'best_reward': self._best_reward,            # monitor state (Pi item 2)
             'seen_smiles': list(self.seen_smiles),
             'rng': {'torch': torch.get_rng_state(), 'cuda': cuda_rng,
                     'numpy': np.random.get_state(), 'python': random.getstate()},
@@ -223,7 +227,9 @@ class MolecularRLTrainer:
         self.optimizer.load_state_dict(b['optimizer_state'])
         self.history = list(b.get('history', []))
         self._endpoint_history = list(b.get('endpoint_history', []))
+        self._presentations = list(b.get('presentations', []))
         self._recent_samples = list(b.get('samples', []))
+        self._best_reward = b.get('best_reward')          # restore monitor state (Pi item 2)
         self.seen_smiles = set(b.get('seen_smiles', []))
         rng = b.get('rng') or {}
         try:
@@ -269,7 +275,9 @@ class MolecularRLTrainer:
         # Opt-in (the production command declares them; library default is OFF so plain
         # trainer use is unaffected). Pass DEFAULT_STOP_CRITERIA to arm the blocker-E triggers.
         self._stop_criteria = stop_criteria
-        self._best_reward = None
+        # keep a resume-restored monitor value; only initialise for a genuinely fresh run.
+        if not hasattr(self, '_best_reward'):
+            self._best_reward = None
         sigma = self.cfg.sigma
         if start_step >= steps:
             logger.info(f'RL already complete (start_step={start_step} >= steps={steps}); '
@@ -312,95 +320,132 @@ class MolecularRLTrainer:
                     max_wall_seconds):
         last_step, stopped_early, last_saved = start_step, False, None
 
+        def _oom(e):
+            return isinstance(e, getattr(torch.cuda, 'OutOfMemoryError', ())) or (
+                isinstance(e, RuntimeError) and 'out of memory' in str(e).lower())
+
         for step in range(start_step + 1, steps + 1):
             last_step = step
             self.agent.eval()  # disable dropout; grads still flow
 
-            # 1. Sample a batch (no grad) -> token ids + SMILES.
-            with torch.no_grad():
-                gen = self.agent.generate(
-                    num_samples=self.cfg.batch_size, generation_config=self._gen_config()
-                )
-
-            # 2. Reward.
-            rewards = self.reward_fn(gen.sequences)
+            # 1+2. Sample + SCORE ONCE via the full breakdowns (Pi item 4: one oracle pass drives
+            # the reward, the per-presentation provenance AND the endpoint diagnostics). OOM or an
+            # oracle/diagnostic failure here stops the run INCOMPLETE BEFORE any optimizer mutation
+            # (Pi item 3) — the model is never mutated on a bad batch.
+            try:
+                with torch.no_grad():
+                    gen = self.agent.generate(
+                        num_samples=self.cfg.batch_size, generation_config=self._gen_config())
+                bds = self.reward_fn._breakdowns(gen.sequences)
+            except BaseException as e:
+                reason = ('CUDA OOM (no fp32 fallback)' if _oom(e)
+                          else f'oracle/generation failure: {type(e).__name__}: {e}')
+                self.stop_reason = reason
+                logger.warning(f'RL STOP at step {step} BEFORE optimizer step: {reason} — '
+                               f'checkpointing INCOMPLETE, output NOT promoted.')
+                if checkpoint_path and last_saved != start_step:
+                    self.save_checkpoint(checkpoint_path, last_step - 1, complete=False)
+                stopped_early = True
+                break
+            rewards = np.array([b.reward for b in bds], dtype=np.float32)
             reward_t = torch.tensor(rewards, dtype=torch.float32, device=self.device)
 
-            # 3. Differentiable agent log-probs + frozen prior log-probs.
-            agent_lp = sequence_log_probs(self.agent, gen.token_ids, self.device, self.max_seq_length)
-            with torch.no_grad():
-                prior_lp = sequence_log_probs(self.prior, gen.token_ids, self.device, self.max_seq_length)
+            # per-PRESENTATION provenance (Pi item 4): step, raw SMILES, validity, reward, raw
+            # endpoint values, AD factors, abstained terms — for EVERY presentation (incl invalids
+            # and duplicates), not a deduped sorted sample.
+            for s, b in zip(gen.sequences, bds):
+                self._presentations.append({
+                    'step': step, 'smiles': s, 'valid': bool(b.valid),
+                    'constraints_ok': bool(b.constraints_ok), 'reward': float(b.reward),
+                    'raw': {k: float(v) for k, v in b.raw.items()},
+                    'ad': {k: float(v) for k, v in b.ad_factors.items()},
+                    'abstained': list(b.abstained)})
 
-            # 4. REINVENT augmented-likelihood loss.
-            augmented = prior_lp + sigma * reward_t
-            loss = torch.pow(augmented - agent_lp, 2).mean()
-
-            self.optimizer.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.agent.parameters(), 1.0)
-            self.optimizer.step()
-
-            # Unique generated-molecule tracking (valid, canonical) per step + cumulative.
-            step_smiles = {
-                cs for s, v in zip(gen.sequences, gen.is_valid) if v
-                for cs in (_canonical(s),) if cs
-            }
+            # unique-molecule tracking (valid, canonical).
+            step_smiles = {cs for s, v in zip(gen.sequences, gen.is_valid) if v
+                           for cs in (_canonical(s),) if cs}
             new_unique = len(step_smiles - self.seen_smiles)
             self.seen_smiles |= step_smiles
             n_batch = max(len(gen.sequences), 1)
 
+            # 3. loss (forward with grad — allocates but does NOT mutate params yet).
+            try:
+                agent_lp = sequence_log_probs(self.agent, gen.token_ids, self.device,
+                                              self.max_seq_length)
+                with torch.no_grad():
+                    prior_lp = sequence_log_probs(self.prior, gen.token_ids, self.device,
+                                                  self.max_seq_length)
+                loss = torch.pow((prior_lp + sigma * reward_t) - agent_lp, 2).mean()
+                loss_val = float(loss.item())
+            except BaseException as e:
+                if not _oom(e):
+                    raise
+                self.stop_reason = 'CUDA OOM in loss (no fp32 fallback)'
+                logger.warning(f'RL STOP at step {step} BEFORE optimizer step: {self.stop_reason}')
+                if checkpoint_path and last_saved != start_step:
+                    self.save_checkpoint(checkpoint_path, last_step - 1, complete=False)
+                stopped_early = True
+                break
+
             rec = {
-                'step': step,
-                'loss': float(loss.item()),
-                'mean_reward': float(rewards.mean()),
-                'max_reward': float(rewards.max()),
-                'frac_nonzero': float((rewards > 0).mean()),
+                'step': step, 'loss': loss_val,
+                'mean_reward': float(rewards.mean()) if len(rewards) else 0.0,
+                'max_reward': float(rewards.max()) if len(rewards) else 0.0,
+                'frac_nonzero': float((rewards > 0).mean()) if len(rewards) else 0.0,
                 'validity': float(sum(bool(v) for v in gen.is_valid)) / n_batch,
                 'unique_frac': len(step_smiles) / n_batch,
-                'uniq_step': len(step_smiles),
-                'uniq_new': new_unique,
+                'uniq_step': len(step_smiles), 'uniq_new': new_unique,
                 'uniq_total': len(self.seen_smiles),
             }
+            diag = None
+            if step % self.cfg.log_every == 0 or step == 1:
+                diag = self.reward_fn.aggregate_breakdowns(bds)     # reuse — no 2nd oracle pass
+                self._endpoint_history.append(
+                    {'step': step, **{k: v for k, v in diag.items()
+                                      if k.startswith(('des_', 'abstain_', 'ad_'))
+                                      or k in ('mean_reward', 'validity', 'constraints_ok',
+                                               'n_active_objectives')}})
+
+            # ENDPOINT-SPECIFIC STOP CHECK *BEFORE* THE OPTIMIZER MUTATION (Pi item 3): a bad batch
+            # (non-finite loss/reward, validity/diversity collapse, abstention spike, regression)
+            # stops the run WITHOUT corrupting the model with the offending gradient.
+            trigger = self._check_triggers(rec, diag, step, self._stop_criteria) \
+                if self._stop_criteria else None
             self.history.append(rec)
             if step % self.cfg.log_every == 0 or step == 1:
                 logger.info(f'RL step {step}/{steps} | loss={rec["loss"]:.3f} | '
-                            f'mean_reward={rec["mean_reward"]:.3f} | '
-                            f'max_reward={rec["max_reward"]:.3f} | '
-                            f'frac>0={rec["frac_nonzero"]:.2f} | '
-                            f'uniq_gen[step={rec["uniq_step"]} '
+                            f'mean_reward={rec["mean_reward"]:.3f} | validity={rec["validity"]:.3f} | '
+                            f'frac>0={rec["frac_nonzero"]:.2f} | uniq[step={rec["uniq_step"]} '
                             f'new={rec["uniq_new"]} total={rec["uniq_total"]}]')
-
-            # provenance (Pi blocker B): keep recent generated samples + periodic per-endpoint
-            # diagnostics over time (abstention/desirability trajectory), not just 15 finals.
-            self._recent_samples.extend(sorted(step_smiles))
-            if len(self._recent_samples) > self._samples_cap:
-                self._recent_samples = self._recent_samples[-self._samples_cap:]
-            diag = None
-            if step % self.cfg.log_every == 0 or step == 1:
-                try:
-                    diag = self.reward_fn.evaluate(gen.sequences)
-                    self._endpoint_history.append(
-                        {'step': step, **{k: v for k, v in diag.items()
-                                          if k.startswith(('des_', 'abstain_', 'ad_'))
-                                          or k in ('mean_reward', 'validity', 'constraints_ok',
-                                                   'n_active_objectives')}})
-                except Exception as e:               # diagnostics must never kill the run
-                    logger.warning(f'RL endpoint diagnostics skipped at step {step}: {e}')
-
-            # predeclared stop criteria (Pi blocker E): ANY trigger stops INCOMPLETE, no promotion.
-            if self._best_reward is None or rec['mean_reward'] > self._best_reward:
-                self._best_reward = rec['mean_reward']
-            trigger = self._check_triggers(rec, diag, step, self._stop_criteria) \
-                if self._stop_criteria else None
             if trigger:
                 self.stop_reason = trigger
-                logger.warning(f'RL STOP TRIGGER at step {step}: {trigger} — checkpointing '
-                               f'INCOMPLETE, output will NOT be promoted.')
-                if checkpoint_path and last_saved != step:
-                    self.save_checkpoint(checkpoint_path, step, complete=False)
-                    last_saved = step
+                logger.warning(f'RL STOP TRIGGER at step {step} (pre-step): {trigger} — '
+                               f'checkpointing INCOMPLETE, output NOT promoted.')
+                if checkpoint_path:
+                    self.save_checkpoint(checkpoint_path, step - 1, complete=False)  # pre-mutation
                 stopped_early = True
                 break
+
+            # 4. mutate (OOM-guarded).
+            try:
+                self.optimizer.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.agent.parameters(), 1.0)
+                self.optimizer.step()
+            except BaseException as e:
+                if not _oom(e):
+                    raise
+                self.stop_reason = 'CUDA OOM in backward/step (no fp32 fallback)'
+                logger.warning(f'RL STOP at step {step}: {self.stop_reason} — checkpointing '
+                               f'INCOMPLETE from the last clean step.')
+                if checkpoint_path and last_saved is not None:
+                    pass                # last cadence checkpoint is the clean resume point
+                stopped_early = True
+                break
+
+            # monitor state (persisted for a deterministic, identity-complete resume — Pi item 2).
+            if self._best_reward is None or rec['mean_reward'] > self._best_reward:
+                self._best_reward = rec['mean_reward']
 
             # checkpoint cadence — mid-run checkpoints are INCOMPLETE (Pi blocker 5/B).
             if checkpoint_path and save_every and (step % save_every == 0):

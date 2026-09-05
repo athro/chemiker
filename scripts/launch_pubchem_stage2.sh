@@ -71,7 +71,8 @@ _check_sha data/cache/jaqpot/2082.pkl "$JAQPOT_2082_SHA" model:2082.pkl
 # 3. no-clobber (fresh mode refuses ANY pre-existing output incl .ckpt.pt/.lock/.COMPLETE).
 mkdir -p "$RUNDIR"
 for f in "$OUT" "$OUT".vocab.json "$OUT".ckpt.pt "$OUT".ckpt.pt.prev "$OUT".lock \
-         "$OUT".COMPLETE "$OUT".samples.txt "$LOG"; do
+         "$OUT".COMPLETE.json "$OUT".INCOMPLETE.json "$OUT".presentations.jsonl \
+         "$OUT".endpoint_history.json "$LOG"; do
   if [ -e "$f" ]; then echo "REFUSE: output exists (fresh mode; use resume launcher): $f" >&2; exit 1; fi
 done
 

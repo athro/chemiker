@@ -261,11 +261,14 @@ class RewardFunction:
         return self.score_batch(smiles_list)
 
     def evaluate(self, smiles_list: List[str]) -> Dict[str, float]:
-        """Aggregate diagnostics over a batch (one shared scoring path with score_*): mean reward,
-        validity, per-objective desirability/raw/ad means, and per-term ABSTENTION rate (Pi
-        blocker 3 observability — so a rise in a term's abstention rate is visible, e.g. if the
-        optimiser learns to farm abstention)."""
-        breakdowns = self._breakdowns(list(smiles_list))
+        """Aggregate diagnostics over a batch (one shared scoring path with score_*)."""
+        return self.aggregate_breakdowns(self._breakdowns(list(smiles_list)))
+
+    def aggregate_breakdowns(self, breakdowns) -> Dict[str, float]:
+        """Diagnostics from PRECOMPUTED breakdowns (so the RL loop scores ONCE and reuses the same
+        breakdowns for the reward, the per-presentation provenance AND the endpoint diagnostics —
+        no second oracle pass): mean reward, validity, per-objective des/raw/ad means, per-term
+        abstention rate."""
         n = max(len(breakdowns), 1)
         ok = [b for b in breakdowns if b.constraints_ok]
         n_ok = max(len(ok), 1)

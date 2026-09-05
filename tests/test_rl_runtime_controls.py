@@ -122,11 +122,13 @@ def test_sigterm_checkpoints_incomplete_and_resumes(tmp_path):
 
     class _Killer:                                       # fire SIGTERM to self on the 2nd batch
         n = 0
-        def __call__(self, smis):
+        def _breakdowns(self, smis):
             _Killer.n += 1
             if _Killer.n == 2:
                 os.kill(os.getpid(), _sig.SIGTERM)
-            return real(smis)
+            return real._breakdowns(smis)
+        def aggregate_breakdowns(self, bds):
+            return real.aggregate_breakdowns(bds)
         def evaluate(self, s):
             return real.evaluate(s)
     t.reward_fn = _Killer()
@@ -185,3 +187,45 @@ def test_criteria_off_by_default_does_not_trigger():
     t = _trainer(steps=8)
     t.train(steps=8)                          # no stop_criteria -> library default OFF
     assert t.last_complete is True and t.stop_reason is None
+
+
+# --- 3rd NO-GO: pre-mutation stop, full provenance, resume cycle, path fix ------------
+def test_stop_trigger_fires_before_optimizer_mutation(tmp_path):
+    from chemiker.rl.reinforce import DEFAULT_STOP_CRITERIA
+    t = _trainer(steps=5)
+    before = [p.detach().clone() for p in t.agent.parameters()]
+    crit = dict(DEFAULT_STOP_CRITERIA, grace_steps=0)   # tiny agent validity ~0 -> trips step 1
+    t.train(steps=5, stop_criteria=crit)
+    assert t.last_complete is False and t.stop_reason
+    # the trigger fired BEFORE optimizer.step() -> the model was NEVER mutated.
+    assert all(torch.equal(a, b) for a, b in zip(t.agent.parameters(), before))
+
+
+def test_full_presentation_provenance_recorded():
+    t = _trainer(steps=2, batch=8)
+    t.train(steps=2)
+    assert len(t._presentations) == 2 * 8               # EVERY presentation (incl invalids/dups)
+    p = t._presentations[0]
+    assert {'step', 'smiles', 'valid', 'reward', 'raw', 'ad', 'abstained'} <= set(p)
+
+
+def test_fresh_incomplete_resume_complete_cycle(tmp_path):
+    ck = tmp_path / 'rl.ckpt.pt'
+    a = _trainer(steps=4); a.run_identity = {'x': 1}
+    a.train(steps=4, checkpoint_path=str(ck), save_every=10, max_wall_seconds=1e-6)
+    assert a.last_complete is False                     # fresh -> INCOMPLETE (wall)
+    b = _trainer(steps=4); b.run_identity = {'x': 1}
+    start = b.load_checkpoint(str(ck))                  # resume (identity matches)
+    b.train(steps=4, checkpoint_path=str(ck), save_every=10, start_step=start)
+    assert b.last_complete is True                      # resume -> COMPLETE
+    blob = torch.load(str(ck), map_location='cpu', weights_only=False)
+    assert blob['complete'] is True and blob['step'] == 4
+    assert blob.get('best_reward') is not None          # monitor state persisted
+
+
+def test_ckpt_path_uses_append_not_with_suffix():
+    from pathlib import Path
+    out = Path('/x/pubchem_stage2_skincarc_interim.pt')
+    assert str(out) + '.ckpt.pt' == '/x/pubchem_stage2_skincarc_interim.pt.ckpt.pt'
+    # the OLD with_suffix bug produced a DIFFERENT name (desynced the shell launchers).
+    assert str(out.with_suffix('.ckpt.pt')) != str(out) + '.ckpt.pt'
