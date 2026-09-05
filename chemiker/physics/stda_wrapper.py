@@ -207,9 +207,25 @@ def compute_metrics(exc: list[tuple[float, float]], sigma_ev: float) -> dict:
     a = _gaussian_spectrum(bright, sigma_ev, grid)
     uvb = _band_integral(grid, a, *UVB_BAND)
     uva = _band_integral(grid, a, *UVA_BAND)
-    # f-weighted mean wavelength over the 290-400 window (discrete lines)
+    # f-weighted mean wavelength over the 290-400 window.
+    # PRIMARY: oscillator-strength-weighted mean of the DISCRETE bright lines inside [290,400].
     win = [(EV_TO_NM / e, f) for e, f in bright if 290.0 <= EV_TO_NM / e <= 400.0]
     fw = (sum(nm * f for nm, f in win) / sum(f for _, f in win)) if win else None
+    # FALLBACK (bug fix): if NO discrete line sits in the window but the BROADENED spectrum still
+    # absorbs there — a bright line just outside 290/400 whose Gaussian line shape enters the band,
+    # e.g. octinoxate's 4.30 eV (288 nm) transition, for which lambda_c / UVA / UVB are all finite —
+    # use the absorbance-weighted centroid of the broadened spectrum over [290,400]. This makes
+    # f_weighted_mean_nm consistent with those metrics instead of spuriously None.
+    if fw is None:
+        _num = _den = 0.0
+        for k in range(1, len(grid)):
+            x0, x1 = grid[k - 1], grid[k]
+            if x1 <= 290.0 or x0 >= 400.0:
+                continue
+            seg = 0.5 * (a[k - 1] + a[k]) * (x1 - x0)
+            _num += 0.5 * (x0 + x1) * seg
+            _den += seg
+        fw = (_num / _den) if _den > 0.0 else None
     sum_f_340 = sum(f for e, f in bright if EV_TO_NM / e > F_ABOVE_NM)
     # lambda_c: wavelength where cumulative 290->lc reaches 90% of the 290-400 area
     total_290_400 = uvb + uva

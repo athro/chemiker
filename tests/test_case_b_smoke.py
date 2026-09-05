@@ -1,0 +1,135 @@
+"""
+wispa-runnable Case-B checks (the GPU smoke itself runs on titan):
+  * scripts/smoke_case_b_check.py against fabricated COMPLETE manifests (PASS + FAIL);
+  * the REAL config's reward arithmetic — UV-RAG store builds, reward builds, the report_only
+    largest_conjugated_system diagnostic is emitted but NOT scored, abstain stays off — using a
+    tiny local RAG store + a stub Jaqpot oracle (no network, no base model).
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from chemiker.config import load_rl_config
+from chemiker.rl.reward import RewardFunction
+
+CONFIG = 'config/objectives_case_b_uv_soft.yaml'
+UV_SMILES = [
+    'CCCCC(CC)COC(=O)/C=C/c1ccc(OC)cc1',       # octinoxate
+    'CC(C)(C)c1ccc(cc1)C(=O)CC(=O)c1ccc(OC)cc1',  # avobenzone
+    'O=C(O)c1ccc(cc1)N(CC)CC',                  # padimate-ish
+    'Cc1ccc(cc1)C(=O)c1ccccc1',                 # benzophenone-ish
+    'c1ccc2c(c1)ccc1ccccc12',                   # phenanthrene
+]
+PROBES = ['CC(=O)Oc1ccccc1C(=O)O', 'c1ccccc1', UV_SMILES[0], 'CCCCCCCC']
+
+
+class _StubJaqpot:
+    """Minimal offline stand-in for JaqpotOracle so the reward builds with no network."""
+    def predict_batch(self, model_id, smiles, output_key=None, input_key=None):
+        return [0.3] * len(smiles)
+
+    def predict_batch_doa(self, model_id, smiles, output_key=None, input_key=None):
+        return [(0.3, {'in_domain': True, 'confidence': 0.9}) for _ in smiles]
+
+    def predict(self, model_id, smiles, output_key=None, input_key=None):
+        return 0.3
+
+
+def _tiny_rag_store(tmp_path):
+    ref = tmp_path / 'uv_ref.smi'
+    ref.write_text('\n'.join(UV_SMILES) + '\n')
+    from chemiker.data.loaders import get_loader_for_file
+    from chemiker.embeddings import get_embedder
+    from chemiker.rag import MoleculeStore
+    cfg = load_rl_config(CONFIG)
+    fp = cfg.rag_fingerprint
+    loader = get_loader_for_file(str(ref), limit=100, sample='head',
+                                 standardize=False, validate=False, calculate_properties=False)
+    embedder = get_embedder('fingerprint', fingerprint_type=fp.method, n_bits=fp.n_bits,
+                            radius=fp.radius, use_features=fp.use_features,
+                            use_chirality=fp.use_chirality)
+    store = MoleculeStore(embedder, metric=fp.metric)
+    store.add_molecules(list(loader.load()))
+    return store
+
+
+def _reward(tmp_path):
+    cfg = load_rl_config(CONFIG)
+    return cfg, RewardFunction(cfg, jaqpot=_StubJaqpot(), rag_store=_tiny_rag_store(tmp_path))
+
+
+def test_reward_builds_and_report_only_not_scored(tmp_path):
+    cfg, rf = _reward(tmp_path)
+    ev = rf.evaluate(PROBES)
+    # UV-RAG + jaqpot + report-only diagnostic all emitted
+    assert 'des_uv' in ev and 'des_skin' in ev and 'des_carcinogenicity' in ev
+    assert 'des_largest_conjugated_system' in ev          # report-only PRESENT
+    assert ev['n_active_objectives'] == 8                 # ... but NOT active
+    # mean reward finite and in range
+    assert ev['mean_reward'] is not None and 0.0 <= ev['mean_reward'] <= 1.0
+
+
+def test_report_only_changes_no_reward_value(tmp_path):
+    cfg, rf = _reward(tmp_path)
+    # a clone WITHOUT the report-only term must give identical rewards
+    cfg2 = load_rl_config(CONFIG)
+    cfg2.objectives = [o for o in cfg2.objectives if not o.report_only]
+    rf2 = RewardFunction(cfg2, jaqpot=_StubJaqpot(), rag_store=_tiny_rag_store(tmp_path))
+    import numpy as np
+    r_with = rf.score_batch(PROBES)
+    r_without = rf2.score_batch(PROBES)
+    assert list(r_with) == pytest.approx(list(r_without))
+    assert np.all(np.isfinite(r_with))
+
+
+def test_abstain_off_everywhere(tmp_path):
+    cfg = load_rl_config(CONFIG)
+    assert all(o.abstain_on_fail is False for o in cfg.objectives)
+
+
+# ------------------------------------------------- checker (fabricated manifest)
+def _good_after():
+    return {'validity': 0.96, 'mean_reward': 0.42, 'n_active_objectives': 8,
+            'des_uv': 0.5, 'des_skin': 0.6, 'abstain_skin': 0.05,
+            'des_carcinogenicity': 0.6, 'abstain_carcinogenicity': 0.05,
+            'des_largest_conjugated_system': 0.3}
+
+
+def _write_run(tmp_path, after):
+    model = tmp_path / 'rl_uv_smoke.pt'
+    model.write_bytes(b'stub')
+    (Path(str(model) + '.ckpt.pt')).write_bytes(b'ckpt')
+    man = {'status': 'COMPLETE',
+           'run_identity': {'base_sha256': 'abc', 'vocab_sha256': 'def'},
+           'after_eval': after}
+    Path(str(model) + '.COMPLETE.json').write_text(json.dumps(man))
+    return model
+
+
+def test_checker_pass(tmp_path):
+    from scripts.smoke_case_b_check import check
+    model = _write_run(tmp_path, _good_after())
+    rc = check(str(model), CONFIG, str(tmp_path / 'm.json'), min_validity=0.9)
+    assert rc == 0
+    assert json.loads((tmp_path / 'm.json').read_text())['status'] == 'PASS'
+
+
+def test_checker_fail_low_validity(tmp_path):
+    from scripts.smoke_case_b_check import check
+    after = _good_after(); after['validity'] = 0.5
+    model = _write_run(tmp_path, after)
+    rc = check(str(model), CONFIG, str(tmp_path / 'm.json'), min_validity=0.9)
+    assert rc == 1
+    assert json.loads((tmp_path / 'm.json').read_text())['status'] == 'FAIL'
+
+
+def test_checker_fail_report_only_scored(tmp_path):
+    # if the diagnostic were counted active (n_active_objectives==9), the checker must FAIL
+    from scripts.smoke_case_b_check import check
+    after = _good_after(); after['n_active_objectives'] = 9
+    model = _write_run(tmp_path, after)
+    rc = check(str(model), CONFIG, str(tmp_path / 'm.json'), min_validity=0.9)
+    assert rc == 1

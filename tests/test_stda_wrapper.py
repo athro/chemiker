@@ -122,6 +122,35 @@ def test_compute_metrics_no_bright_lines():
     assert all(v is None for v in m.values())
 
 
+def test_f_weighted_mean_not_none_for_edge_line():
+    # regression: octinoxate's single bright transition is at 4.30 eV = 288.3 nm, just BELOW the
+    # 290 nm discrete window, yet its broadened absorbance enters the band so lambda_c/UVA/UVB are
+    # finite. f_weighted_mean_nm must NOT be None in that case (previously it was).
+    m = W.compute_metrics([(4.30, 1.0)], sigma_ev=0.40)
+    assert m["lambda_c_nm"] is not None                 # window absorbs
+    assert m["uva_integral"] + m["uvb_integral"] > 0
+    assert m["f_weighted_mean_nm"] is not None           # <-- the fix
+    assert 290.0 <= m["f_weighted_mean_nm"] <= 400.0
+
+
+def test_f_weighted_mean_consistency_invariant():
+    # invariant: whenever the 290-400 window absorbs (lambda_c defined), f_weighted_mean is defined.
+    for e in (4.10, 4.30, 3.50, 3.10):                   # 302, 288, 354, 400 nm
+        m = W.compute_metrics([(e, 0.8)], sigma_ev=0.35)
+        if m["lambda_c_nm"] is not None:
+            assert m["f_weighted_mean_nm"] is not None, f"None fw at {W.EV_TO_NM / e:.0f} nm"
+
+
+def test_aggregate_species_f_weighted_mean_not_none():
+    # a converged species whose only bright line is the 288 nm edge transition must aggregate a
+    # finite f_weighted_mean_nm (the reported real-run failure was at the aggregate level).
+    species = [{"energy_hartree": -100.0, "converged": True,
+                "excitations": [(4.30, 1.0)], "failure_reason": None}]
+    res = W.aggregate_species(species, sigma_ev=0.40)
+    assert res["f_weighted_mean_nm"] is not None
+    assert 290.0 <= res["f_weighted_mean_nm"] <= 400.0
+
+
 # --------------------------------------------------------------------------- #
 # Boltzmann weights
 # --------------------------------------------------------------------------- #
