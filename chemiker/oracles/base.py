@@ -41,6 +41,27 @@ def _load_sascorer():
         return None
 
 
+def num_conjugated_bonds(mol: Chem.Mol) -> float:
+    """Count of bonds flagged conjugated by RDKit."""
+    return float(sum(1 for b in mol.GetBonds() if b.GetIsConjugated()))
+
+
+def frac_conjugated_bonds(mol: Chem.Mol) -> float:
+    """Fraction of bonds that are conjugated (0 when the molecule has no bonds)."""
+    nb = mol.GetNumBonds()
+    if nb == 0:
+        return 0.0
+    return num_conjugated_bonds(mol) / nb
+
+
+def frac_aromatic_atoms(mol: Chem.Mol) -> float:
+    """Fraction of atoms that are aromatic (0 when the molecule has no atoms)."""
+    n = mol.GetNumAtoms()
+    if n == 0:
+        return 0.0
+    return float(sum(1 for a in mol.GetAtoms() if a.GetIsAromatic())) / n
+
+
 class RDKitOracle(BaseOracle):
     """Local, fast properties from RDKit. The dependency-free default oracle."""
 
@@ -67,6 +88,12 @@ class RDKitOracle(BaseOracle):
             'largest_conjugated_system': self._largest_conjugated_system,
             'conjugation_fraction': self._conjugation_fraction,
             'aromatic_fraction': self._aromatic_fraction,
+            # Phase-1a engine descriptors (kept alongside the Stage-2 names above:
+            # these use BOND / ALL-ATOM denominators, the *_fraction pair uses HEAVY
+            # atoms, so they are different measures and both stay).
+            'num_conjugated_bonds': num_conjugated_bonds,
+            'frac_conjugated_bonds': frac_conjugated_bonds,
+            'frac_aromatic_atoms': frac_aromatic_atoms,
         })
         if self._sa is not None:
             self._funcs['sa'] = self._sa

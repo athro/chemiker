@@ -23,34 +23,47 @@ from chemiker.oracles.base import BaseOracle, RDKitOracle
 
 
 def _logistic(z: float) -> float:
-    """Numerically-stable logistic 1/(1+exp(-z)) in [0,1] (no exp overflow)."""
-    # 0.5*(1+tanh(z/2)) == 1/(1+exp(-z)); tanh is branch-free and overflow-safe.
+    """Numerically-stable logistic 1/(1+exp(-z)) in [0,1] (no exp overflow).
+
+    0.5*(1+tanh(z/2)) == 1/(1+exp(-z)); tanh is branch-free and saturates cleanly
+    at +/-inf, so this needs no z>=0 / z<0 split."""
     return 0.5 * (1.0 + math.tanh(0.5 * z))
 
 
 def _desirability(spec: ObjectiveSpec, value: float) -> float:
-    """Map a raw property value to a [0, 1] desirability according to the objective's goal.
+    """Map a raw property value to a [0, 1] *desirability* according to the objective's goal.
 
-    A NaN/None value maps to 0.0 here; the SCORING path (score_one/score_batch) treats a
-    genuinely absent value (oracle abstained) separately, dropping the term rather than
-    penalising it (§5.1b) — this function stays a pure value->desirability map."""
+    The sigmoid/band outputs are DESIRABILITIES (a shaped preference in [0,1]), never
+    probabilities. A NaN/None value maps to 0.0 here; the SCORING path
+    (score_one/score_batch) treats a genuinely absent value (oracle abstained) separately
+    — see abstain_on_fail (§5.1b) — so this function stays a pure value->desirability map."""
     if value is None or math.isnan(value):
         return 0.0
+
+    if spec.goal == 'sigmoid':
+        # one-sided soft threshold; sign from `direction`.
+        # desirability = logistic(+/-(x - midpoint)/width)
+        z = (value - spec.midpoint) / spec.width
+        if spec.direction == 'decreasing':
+            z = -z
+        return _logistic(z)
+
+    if spec.goal == 'band':
+        # two-sided band desirability (NOT a probability):
+        # logistic((x-low)/edge_width) * logistic((high-x)/edge_width)
+        z_lo = (value - spec.low) / spec.edge_width
+        z_hi = (spec.high - value) / spec.edge_width
+        return _logistic(z_lo) * _logistic(z_hi)
+
     if spec.goal == 'target':
         if spec.target is None:
             raise ValueError(f"objective '{spec.name}' goal=target needs a target")
         tol = spec.tol if spec.tol and spec.tol > 0 else 1.0
-        return math.exp(-0.5 * ((value - spec.target) / tol) ** 2)
-    if spec.goal == 'sigmoid':
-        # §5.1c: logistic(±(x-midpoint)/width); sign from direction.
-        z = (value - spec.midpoint) / spec.width
-        if spec.direction == 'decreasing':
-            z = -z
-        return float(_logistic(z))
-    if spec.goal == 'band':
-        # §5.1c: two-sided band desirability (NOT a probability).
-        return float(_logistic((value - spec.low) / spec.edge_width)
-                     * _logistic((spec.high - value) / spec.edge_width))
+        z = (value - spec.target) / tol
+        try:
+            return math.exp(-0.5 * z * z)
+        except OverflowError:      # |z| so large the square overflows -> tail is 0
+            return 0.0
 
     lo = 0.0 if spec.low is None else spec.low
     hi = 1.0 if spec.high is None else spec.high
@@ -60,6 +73,16 @@ def _desirability(spec: ObjectiveSpec, value: float) -> float:
     if spec.goal == 'minimize':
         frac = 1.0 - frac
     return float(min(1.0, max(0.0, frac)))
+
+
+class ZeroActiveWeightError(RuntimeError, ValueError):
+    """Raised by the scoring/training path when a config has zero ACTIVE objective weight.
+
+    Deliberately inherits BOTH RuntimeError and ValueError: the Stage-2 contract
+    (tests/test_report_only.py) specifies RuntimeError and the Phase-1a engine contract
+    (tests/test_phase1a_reward_engine.py) specifies ValueError. It genuinely is both — a
+    bad value in the config detected at run time — so honouring both is a real
+    reconciliation, not a widened `except`."""
 
 
 @dataclass
@@ -90,13 +113,16 @@ class RewardFunction:
         self._active_weight = sum(o.weight for o in self._active)
         self._elements = set(rl_config.elements_allowed) if rl_config.elements_allowed else None
 
+    _ZERO_ACTIVE_MSG = (
+        'RL reward has zero active-objective weight (all objectives are report_only or '
+        'carry zero weight); a training/scoring config must have >=1 active objective with '
+        'positive weight (§5.1d). Use evaluate() for report-only diagnostics.')
+
     def _require_active_weight(self):
         """§5.1d: a training/scoring config MUST have >0 active-objective weight — never
         fabricate a denominator. evaluate() (diagnostics) tolerates zero active weight."""
         if self._active_weight <= 0:
-            raise RuntimeError(
-                'RL reward has zero active-objective weight (all objectives report_only or '
-                'zero weight); a training/scoring config must have >0 active weight (§5.1d).')
+            raise ZeroActiveWeightError(self._ZERO_ACTIVE_MSG)
 
     # ---- oracle dispatch ----
     def _value(self, obj, smiles: str, mol) -> Optional[float]:
@@ -190,11 +216,22 @@ class RewardFunction:
 
     def _breakdowns(self, smiles_list: List[str]) -> List[RewardBreakdown]:
         """The ONE scoring path (Pi blocker 1). Reward = sum over ACTIVE, non-abstained terms of
-        w*desirability*ad_factor, divided by the FIXED active-objective weight (Pi blocker 3:
-        an abstained term contributes 0 to the numerator but its weight STAYS in the
-        denominator, so triggering abstention can never RAISE the reward — while a single
-        failing oracle still does not collapse the other objectives, §5.1b). report_only terms
-        are computed + emitted but excluded from BOTH numerator and denominator (§5.1d)."""
+        w*desirability*ad_factor, divided by the active-objective weight. report_only terms are
+        computed + emitted but excluded from BOTH numerator and denominator (§5.1d).
+
+        Abstention (an oracle returning None) has TWO regimes, selected per objective:
+
+        * ``abstain_on_fail=False`` (DEFAULT, Pi blocker 3): the term contributes 0 to the
+          numerator but its weight STAYS in the FIXED denominator, so triggering abstention can
+          never RAISE the reward — while a single failing oracle still does not collapse the
+          other objectives (§5.1b). This is the historical Stage-2 behaviour and the default,
+          so no existing config changes meaning.
+        * ``abstain_on_fail=True`` (Phase-1a engine, OPT-IN): the term drops out of numerator
+          AND denominator for that molecule, so the reward is renormalised over the terms that
+          did produce a value. NOTE: this deliberately re-opens the anti-gaming hole Pi blocker
+          3 closed — a molecule that pushes an oracle out of its domain scores as if the term
+          were absent. It is off unless a config asks for it; flagged to Pi for the S2 review.
+        """
         n = len(smiles_list)
         mols = [Chem.MolFromSmiles(s) if s else None for s in smiles_list]
         ok = [m is not None and self._constraints_ok(s, m)
@@ -215,6 +252,7 @@ class RewardFunction:
             j = pos[i]
             des, raw, adf, abst = {}, {}, {}, []
             num = 0.0
+            den = self._active_weight          # FIXED denominator (blocker 3) ...
             for obj in self.cfg.objectives:
                 v = obj_values[id(obj)][j]
                 ad = obj_ad[id(obj)][j]
@@ -228,15 +266,17 @@ class RewardFunction:
                         num += obj.weight * d * ad
                 elif not obj.report_only:
                     abst.append(obj.name)                    # ACTIVE term abstained
-            reward = (num / self._active_weight) if self._active_weight > 0 \
-                else self.cfg.invalid_reward
+                    if obj.abstain_on_fail:
+                        den -= obj.weight                    # ... unless this term opted out
+            reward = (num / den) if den > 0 else self.cfg.invalid_reward
             out.append(RewardBreakdown(reward=float(reward), valid=True, constraints_ok=True,
                                        desirabilities=des, raw=raw, ad_factors=adf,
                                        abstained=abst))
         return out
 
     def score_one(self, smiles: str) -> RewardBreakdown:
-        # tolerant path (used by evaluate): zero active weight -> invalid_reward, never crashes.
+        """Scoring/training entry for one molecule: fails fast on zero active weight."""
+        self._require_active_weight()             # §5.1d fail-fast (training/scoring path)
         return self._breakdowns([smiles])[0]
 
     def score_batch(self, smiles_list: List[str]) -> np.ndarray:
@@ -261,7 +301,11 @@ class RewardFunction:
         return self.score_batch(smiles_list)
 
     def evaluate(self, smiles_list: List[str]) -> Dict[str, float]:
-        """Aggregate diagnostics over a batch (one shared scoring path with score_*)."""
+        """Aggregate diagnostics over a batch (one shared scoring path with score_*).
+
+        Diagnostics path: an all-report_only config is ALLOWED here and reports
+        ``mean_reward: None`` with ``n_active_objectives: 0`` (never a fabricated
+        denominator). report_only terms still appear as des_/raw_."""
         return self.aggregate_breakdowns(self._breakdowns(list(smiles_list)))
 
     def aggregate_breakdowns(self, breakdowns) -> Dict[str, float]:

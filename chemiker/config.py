@@ -328,6 +328,11 @@ class ObjectiveSpec(BaseModel):
     # report_only (§5.1d): computed + emitted by evaluate() as des_/raw_, but EXCLUDED from the
     # reward numerator AND from the active-weight denominator in score_one/score_batch.
     report_only: bool = False
+    # abstain_on_fail: when the oracle cannot produce a value (None), drop this term
+    # from BOTH numerator and denominator FOR THAT MOLECULE instead of scoring it 0,
+    # so one failing oracle does not collapse the whole reward. Default off preserves
+    # the historical (None -> desirability 0, still counted) behaviour.
+    abstain_on_fail: bool = False
     model_id: Optional[str] = None   # for source=jaqpot
     input_key: Optional[str] = None  # jaqpot input feature name (default 'SMILES')
     output_key: Optional[str] = None # jaqpot prediction field to read (default: first numeric)

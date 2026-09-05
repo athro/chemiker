@@ -13,13 +13,22 @@ via a configurable output_key (dotted paths into jaqpotMetadata supported, e.g.
 
 Jaqpot is OPTIONAL: SDK imports are lazy; a client can be injected for testing.
 
-NOTE: QSAR-Toolbox GUID models (VEGA etc.) are NOT supported by this oracle in
-either mode. They are server-side integrations reached through dedicated SDK
-endpoints (JaqpotApiClient.qsartoolbox_*_predict_sync), which take a QSAR-Toolbox
-GUID alongside the SMILES. This oracle has no offline path for them (they are not
+NOTE: QSAR-Toolbox GUID models (VEGA etc.) are NOT supported by THIS oracle in
+either mode, and that is a property of this code, not of the service. They are
+server-side integrations reached through dedicated SDK endpoints
+(JaqpotApiClient.qsartoolbox_*_predict_sync) which take a QSAR-Toolbox GUID
+alongside the SMILES. This oracle has no offline path for them (they are not
 downloadable as ONNX/torch), and its online path calls the generic predict_sync
 with a plain {input_key: smiles} row rather than the GUID-based request those
 integrations require. Use regular (ONNX/torch) model IDs here.
+
+Separately, on the SERVICE side: the qsartoolbox_*_predict_sync endpoints were
+reported working on 2026-09-03 (e.g. the VEGA Bee acute-toxicity KNN-IRFMN model
+returning a prediction with a domain flag and reliability class), superseding an
+older note here that called them broken for all models. They are slow and hard
+rate-limited (tens of seconds per molecule, one molecule per call, HTTP 429), so
+even once wired up they suit a final-gate or distillation-target role, never the
+inline RL loop. Wiring them up is unimplemented work, not a config switch.
 """
 
 import logging
