@@ -22,7 +22,7 @@
   "hard_fail_frac": 0.2,
   "global_wall_seconds": 3600.0,
   "max_loadavg": 24.0,
-  "git_commit": "0934ef2044cee6805fe91600835672151466ebe8",
+  "git_commit": "be18d3861dfb22ab0e082792f7f6e98d8e863af8",
   "tools": {
     "xtb": {
       "path": "/data/chemiker/tools/xtb/bin/xtb",
