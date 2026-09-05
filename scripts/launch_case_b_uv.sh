@@ -4,7 +4,7 @@
 # Combined Stage-1 -> multi-objective RL from the frozen PubChem Stage-1 base. Committing this file
 # does NOT fire a run; the overseer runs it on titan only after Pi authorizes AND the matching smoke
 # is green. wispa-Pi 2026-09-05 round-2 requirements are baked in (no env overrides):
-#   blocker 3  EXPECTED_COMMIT equality gate + self-hash record + immutable launch-manifest copy in
+#   blocker 3  authorized-tag identity gate (case_b_authorized) + immutable launch-manifest copy in
 #              the attempt + PUBLISHED record; pin base/vocab/reference/CODE/config + the held-out
 #              eval manifest + held-out set.
 #   blocker 2  publication floors raised: validity>=0.90, endpoint coverage>=0.95, unique>=0.20.
@@ -15,8 +15,11 @@
 set -Eeuo pipefail
 set -o noclobber
 
-# ---- reviewed identity (blocker 3): overseer pins EXPECTED_COMMIT to the authorized commit ----
-EXPECTED_COMMIT=__PENDING_PIN__      # 40-hex of the Pi-authorized commit; fail-closed until pinned
+# ---- reviewed identity (blocker 3, overseer ruling): out-of-band annotated git TAG ----
+# The overseer creates the annotated tag `case_b_authorized` ONLY after Pi PASS; this launcher
+# refuses unless that tag exists AND HEAD is exactly its commit on a clean tree. Editing this
+# launcher forces a dirty tree (or, if committed, moves HEAD off the tag) -> REFUSE. No self-hash.
+TAG=case_b_authorized
 
 REPO=/home/karwath/dev_new/chemiker
 PY=/home/karwath/.pyenv/versions/chemiker/bin/python
@@ -70,7 +73,6 @@ JAQPOT_2081_SHA=060fc935fb44b408615ae82549a1348fbb59ee0531f680926fa2a810b85236dd
 JAQPOT_2082_SHA=5b5e3c746a1b500cbad6e437d1b3080413ed7030e6d0468f57b73dbb04226629
 
 cd "$REPO"
-SELF_SHA=$(sha256sum "$0" | cut -d' ' -f1)
 
 _check_sha () {  # <path> <expected> <label>
   local got; got=$(sha256sum "$1" | cut -d' ' -f1)
@@ -78,15 +80,16 @@ _check_sha () {  # <path> <expected> <label>
   echo "verified $3 $got" >&2
 }
 
-# reviewed-identity gate (blocker 3): EXPECTED_COMMIT must be pinned AND equal HEAD.
-if ! printf '%s' "$EXPECTED_COMMIT" | grep -qE '^[0-9a-f]{40}$'; then
-  echo "REFUSE: EXPECTED_COMMIT not pinned to a 40-hex authorized commit (fail-closed)." >&2; exit 1
+# reviewed-identity gate (blocker 3): the authorization tag must exist AND HEAD == its commit (clean tree).
+if ! git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null 2>&1; then
+  echo "REFUSE: authorization tag '$TAG' not found (overseer creates it only after Pi PASS)." >&2; exit 1
 fi
+TAG_COMMIT=$(git rev-parse "$TAG^{commit}")
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "REFUSE: tracked tree is dirty — commit/stash before a signed launch." >&2; exit 1
+  echo "REFUSE: tracked tree is dirty — commit before a signed launch." >&2; exit 1
 fi
 COMMIT=$(git rev-parse HEAD)
-[ "$COMMIT" = "$EXPECTED_COMMIT" ] || { echo "REFUSE: HEAD $COMMIT != EXPECTED_COMMIT $EXPECTED_COMMIT" >&2; exit 1; }
+[ "$COMMIT" = "$TAG_COMMIT" ] || { echo "REFUSE: HEAD $COMMIT != tag $TAG ($TAG_COMMIT)" >&2; exit 1; }
 
 # verify the FULL pin set: data + code + tokenizer + config + models + reference + held-out eval basis.
 _check_sha "$BASE"  "$BASE_SHA"  base-checkpoint
@@ -126,8 +129,8 @@ ATTEMPT=$(mktemp -d "$ATTEMPTS/attempt_XXXXXXXX")
 # immutable launch manifest — written into the ATTEMPT (blocker 3); containment hashes it into
 # the PUBLISHED record. Schedule stated: Case B GPU 0 (Case A GPU 2), parallel.
 cat > "$ATTEMPT"/launch_manifest.json <<JSON
-{"case":"B","mode":"fresh","commit":"$COMMIT","expected_commit":"$EXPECTED_COMMIT",
- "launcher_self_sha256":"$SELF_SHA","gpu":$GPU,"gpu_schedule":"B=0,A=2 parallel","attempt_dir":"$ATTEMPT",
+{"case":"B","mode":"fresh","commit":"$COMMIT","authorized_tag":"$TAG","tag_commit":"$TAG_COMMIT",
+ "gpu":$GPU,"gpu_schedule":"B=0,A=2 parallel","attempt_dir":"$ATTEMPT",
  "seed":$SEED,"steps":$STEPS,"eval_n":$EVAL_N,"batch":$BATCH,"sigma":$SIGMA,"lr":$LR,
  "checkpoint_every":$CKPT_EVERY,"max_wall":$MAX_WALL,"contain_timeout":$CONTAIN_TIMEOUT,
  "stop_criteria":{"min_validity":$MIN_VALIDITY,"min_unique":$MIN_UNIQUE,"min_coverage":$MIN_COVERAGE},
@@ -139,7 +142,7 @@ cat > "$ATTEMPT"/launch_manifest.json <<JSON
 JSON
 cp "$ATTEMPT"/launch_manifest.json "$RUNDIR"/launch_manifest.json
 
-echo "launch preflight OK (HEAD==EXPECTED_COMMIT $COMMIT; full pin set verified; GPU $GPU); attempt=$ATTEMPT" >&2
+echo "launch preflight OK (HEAD==tag $TAG $COMMIT; full pin set verified; GPU $GPU); attempt=$ATTEMPT" >&2
 
 export CUDA_VISIBLE_DEVICES="$GPU"
 exec "$PY" -m chemiker.rl.launch_contain \

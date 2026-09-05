@@ -9,7 +9,10 @@
 set -Eeuo pipefail
 set -o noclobber
 
-EXPECTED_COMMIT=__PENDING_PIN__      # 40-hex of the Pi-authorized commit; fail-closed until pinned
+# reviewed identity (blocker 3, overseer ruling): out-of-band annotated git TAG. The overseer creates
+# tag `case_a_authorized` ONLY after Pi PASS; refuse unless it exists AND HEAD is exactly its commit
+# on a clean tree. Editing this launcher forces dirty-tree / HEAD-off-tag -> REFUSE. No self-hash.
+TAG=case_a_authorized
 
 REPO=/home/karwath/dev_new/chemiker
 PY=/home/karwath/.pyenv/versions/chemiker/bin/python
@@ -60,7 +63,6 @@ JAQPOT_2081_SHA=060fc935fb44b408615ae82549a1348fbb59ee0531f680926fa2a810b85236dd
 JAQPOT_2082_SHA=5b5e3c746a1b500cbad6e437d1b3080413ed7030e6d0468f57b73dbb04226629
 
 cd "$REPO"
-SELF_SHA=$(sha256sum "$0" | cut -d' ' -f1)
 
 _check_sha () {
   local got; got=$(sha256sum "$1" | cut -d' ' -f1)
@@ -68,14 +70,15 @@ _check_sha () {
   echo "verified $3 $got" >&2
 }
 
-if ! printf '%s' "$EXPECTED_COMMIT" | grep -qE '^[0-9a-f]{40}$'; then
-  echo "REFUSE: EXPECTED_COMMIT not pinned to a 40-hex authorized commit (fail-closed)." >&2; exit 1
+if ! git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null 2>&1; then
+  echo "REFUSE: authorization tag '$TAG' not found (overseer creates it only after Pi PASS)." >&2; exit 1
 fi
+TAG_COMMIT=$(git rev-parse "$TAG^{commit}")
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "REFUSE: tracked tree is dirty — commit/stash before a signed launch." >&2; exit 1
+  echo "REFUSE: tracked tree is dirty — commit before a signed launch." >&2; exit 1
 fi
 COMMIT=$(git rev-parse HEAD)
-[ "$COMMIT" = "$EXPECTED_COMMIT" ] || { echo "REFUSE: HEAD $COMMIT != EXPECTED_COMMIT $EXPECTED_COMMIT" >&2; exit 1; }
+[ "$COMMIT" = "$TAG_COMMIT" ] || { echo "REFUSE: HEAD $COMMIT != tag $TAG ($TAG_COMMIT)" >&2; exit 1; }
 
 _check_sha "$BASE"  "$BASE_SHA"  base-checkpoint
 _check_sha "$VOCAB" "$VOCAB_SHA" base-vocab
@@ -112,8 +115,8 @@ read -r GMEM GUTIL GTEMP < <(nvidia-smi -i "$GPU" \
 ATTEMPT=$(mktemp -d "$ATTEMPTS/attempt_XXXXXXXX")
 
 cat > "$ATTEMPT"/launch_manifest.json <<JSON
-{"case":"A","mode":"fresh","demonstration_only":true,"commit":"$COMMIT","expected_commit":"$EXPECTED_COMMIT",
- "launcher_self_sha256":"$SELF_SHA","gpu":$GPU,"gpu_schedule":"B=0,A=2 parallel","attempt_dir":"$ATTEMPT",
+{"case":"A","mode":"fresh","demonstration_only":true,"commit":"$COMMIT","authorized_tag":"$TAG","tag_commit":"$TAG_COMMIT",
+ "gpu":$GPU,"gpu_schedule":"B=0,A=2 parallel","attempt_dir":"$ATTEMPT",
  "seed":$SEED,"steps":$STEPS,"eval_n":$EVAL_N,"batch":$BATCH,"sigma":$SIGMA,"lr":$LR,
  "checkpoint_every":$CKPT_EVERY,"max_wall":$MAX_WALL,"contain_timeout":$CONTAIN_TIMEOUT,
  "stop_criteria":{"min_validity":$MIN_VALIDITY,"min_unique":$MIN_UNIQUE,"min_coverage":$MIN_COVERAGE},
@@ -125,7 +128,7 @@ cat > "$ATTEMPT"/launch_manifest.json <<JSON
 JSON
 cp "$ATTEMPT"/launch_manifest.json "$RUNDIR"/launch_manifest.json
 
-echo "launch preflight OK (HEAD==EXPECTED_COMMIT $COMMIT; full pin set verified; GPU $GPU); attempt=$ATTEMPT" >&2
+echo "launch preflight OK (HEAD==tag $TAG $COMMIT; full pin set verified; GPU $GPU); attempt=$ATTEMPT" >&2
 
 export CUDA_VISIBLE_DEVICES="$GPU"
 exec "$PY" -m chemiker.rl.launch_contain \

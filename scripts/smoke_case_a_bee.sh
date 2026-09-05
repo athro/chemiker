@@ -8,7 +8,8 @@
 # the reviewed commit + config + reference. Runs on titan.
 set -Eeuo pipefail
 
-EXPECTED_COMMIT=__PENDING_PIN__
+# reviewed-identity via out-of-band annotated tag (overseer ruling); smoke-authorization tag.
+TAG=case_a_smoke_authorized
 
 REPO=/home/karwath/dev_new/chemiker
 PY=/home/karwath/.pyenv/versions/chemiker/bin/python
@@ -24,10 +25,9 @@ OBJ_SHA=5c49018d42725d2fcc50868058d29272d2c5de054655ab96c342796d2e04ac31
 REF_SHA=c46d81f849312163b85263824c681bd9efb48cee955868b9df97d7beacb37712
 
 cd "$REPO"
-if ! printf '%s' "$EXPECTED_COMMIT" | grep -qE '^[0-9a-f]{40}$'; then
-  echo "REFUSE: EXPECTED_COMMIT not pinned (fail-closed)." >&2; exit 1; fi
+git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null 2>&1 || { echo "REFUSE: tag '$TAG' not found (overseer creates it after Pi smoke-authorization)." >&2; exit 1; }
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "REFUSE: dirty tree." >&2; exit 1; }
-[ "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT" ] || { echo "REFUSE: HEAD != EXPECTED_COMMIT." >&2; exit 1; }
+[ "$(git rev-parse HEAD)" = "$(git rev-parse "$TAG^{commit}")" ] || { echo "REFUSE: HEAD != tag $TAG." >&2; exit 1; }
 [ "$(sha256sum "$OBJ" | cut -d' ' -f1)" = "$OBJ_SHA" ] || { echo "REFUSE: objectives sha mismatch." >&2; exit 1; }
 [ "$(sha256sum "$REF" | cut -d' ' -f1)" = "$REF_SHA" ] || { echo "REFUSE: bee reference sha mismatch." >&2; exit 1; }
 
