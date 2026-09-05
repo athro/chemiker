@@ -1,0 +1,61 @@
+{
+  "frozen_list": "data/RAG/UV_filters/stda_pilot_frozen_v1.smi",
+  "frozen_list_sha256": "e5a61900aeb7a6905cc1b9c2fa03d05c2480353666d5bb5b903807889c9e93dd",
+  "n_molecules": 21,
+  "params": {
+    "n_conformers": 3,
+    "max_tautomers": 4,
+    "sigma_ev": 0.3,
+    "timeouts": [
+      240.0,
+      30.0,
+      30.0
+    ],
+    "sensitivity_sigmas": [
+      0.2,
+      0.3,
+      0.4
+    ]
+  },
+  "workers": 8,
+  "nice": 10,
+  "hard_fail_frac": 0.2,
+  "global_wall_seconds": 3600.0,
+  "max_loadavg": 24.0,
+  "git_commit": "0e2f7badc28969045658e33da57261d836d5f256",
+  "tools": {
+    "xtb": {
+      "path": "/data/chemiker/tools/xtb/bin/xtb",
+      "sha256": "debf27a9e0fa4bfb5ca75aafe4b90d8211f08ec2f4a482f375a4987212eaa12a",
+      "present": true,
+      "version": "-----------------------------------------------------------      \n     |                   =====================                   |     \n     |                           x T B                        "
+    },
+    "xtb4stda": {
+      "path": "/data/chemiker/tools/stda/xtb4stda",
+      "sha256": "7ece5b7b8959a8a4067709f6df23480eb302c48e57a20b1d77367c76336d302b",
+      "present": true
+    },
+    "stda": {
+      "path": "/data/chemiker/tools/stda/stda",
+      "sha256": "3875e203acafa7c2fdb23fb1f2a410a28afccba7f915839b4b2dda8c7fe5bb7e",
+      "present": true
+    },
+    "param_stda1.xtb": {
+      "path": "/data/chemiker/tools/stda/.param_stda1.xtb",
+      "sha256": "51932398d21887a846b5e3d8c7b0039594db0f2ee0bf9846313a3440fe0856e3",
+      "present": true
+    },
+    "param_stda2.xtb": {
+      "path": "/data/chemiker/tools/stda/.param_stda2.xtb",
+      "sha256": "070c732715329a961780e6e3f14bc316db8a25b9579bf2605d47efa8917b8323",
+      "present": true
+    },
+    "xtb4stdarc": {
+      "path": "/data/chemiker/tools/stda/.xtb4stdarc",
+      "sha256": "2807a07a2eb793bb782c8fd3bfcce36efba54b932bbcb1c2a781414f08c71019",
+      "present": true
+    }
+  },
+  "dry_run": true,
+  "status": "DRY_RUN"
+}
