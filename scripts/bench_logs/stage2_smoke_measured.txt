@@ -1,0 +1,5 @@
+item 6 durable smoke: dir=/data/chemiker/data/pubchem_stage2/smoke_1788573903
+rc=0 COMPLETE, 10 steps batch64, elapsed~152s
+peak_gpu_mem_mib=23870 (of 24576)
+presentations=640 (64x10 exact, full per-row provenance)
+COMPLETE.json sha256 keys: model_pt,vocab_json,presentations_jsonl,endpoint_history_json,checkpoint_pt

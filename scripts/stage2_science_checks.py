@@ -18,6 +18,7 @@ labelled INTERIM experiment (Pi). This script produces the numbers that qualify 
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -88,7 +89,21 @@ def joint_pass_rate(reward_fn, smiles, skin='skin', carc='carcinogenicity', thr=
         n_ok += 1
         if sk < thr and ca < thr:
             passed += 1
-    return {'n_scored': n_ok, 'joint_pass_rate': (passed / n_ok) if n_ok else None, 'thr': thr}
+    return {'n_scored': n_ok, 'n_passed': passed,
+            'joint_pass_rate': (passed / n_ok) if n_ok else None,
+            'wilson95_ci': _wilson_ci(passed, n_ok), 'thr': thr}
+
+
+def _wilson_ci(k, n, z=1.96):
+    """95% Wilson score interval for a binomial proportion (Pi item 5: report the pass rate WITH a
+    confidence interval, not a bare point estimate)."""
+    if n == 0:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / d
+    half = (z * ((p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5)) / d
+    return [max(0.0, centre - half), min(1.0, centre + half)]
 
 
 def target_support(model, target_smiles, device, max_targets=250):
@@ -99,8 +114,9 @@ def target_support(model, target_smiles, device, max_targets=250):
     ids, lens = [], []
     for s in target_smiles[:max_targets]:
         enc = tok.encode(s)
-        if enc:
-            ids.append(enc); lens.append(len(enc) + 1)
+        toks = getattr(enc, 'token_ids', None)
+        if toks and getattr(enc, 'is_valid', True):
+            ids.append(list(toks)); lens.append(len(toks) + 1)
     if not ids:
         return {'n': 0, 'mean_per_token_loglik': None}
     import torch
@@ -122,6 +138,8 @@ def main():
     p.add_argument('--endpoint-history', default=None,
                    help='a run .endpoint_history.json for the abstention-trajectory check')
     p.add_argument('--n-generated', type=int, default=256)
+    p.add_argument('--n-scored', type=int, default=64,
+                   help='how many valid generations to score for the reward-side checks')
     p.add_argument('--device', default='cuda')
     p.add_argument('--out', default='/data/chemiker/data/pubchem_stage2/stage2_science_checks.json')
     p.add_argument('--jaqpot-mode', default='offline')
@@ -139,7 +157,7 @@ def main():
     tok = get_tokenizer('smiles', canonical=True, isomeric=True)
     if Path(a.vocab).exists():
         tok.vocabulary = Vocabulary.load(a.vocab)
-    model = TransformerGenerator.load(a.base, tok)
+    model = TransformerGenerator.load(a.base, tok).to(device)
     rl_cfg = load_rl_config(a.objectives)
     reward_fn = build_reward_function(rl_cfg, jaqpot_cfg=JaqpotConfig(), jaqpot_mode=a.jaqpot_mode)
     # a second reward with qed demoted to report_only, for the ablation.
@@ -150,30 +168,46 @@ def main():
             _o.report_only = True
     reward_fn_ro = build_reward_function(rl_cfg_ro, jaqpot_cfg=JaqpotConfig(), jaqpot_mode=a.jaqpot_mode)
 
+    torch.manual_seed(0)                                # matched-seed: identical generated set
+    print('[science] generating...', flush=True)
     gen = model.generate(num_samples=a.n_generated,
                          generation_config=GenerationConfig(num_samples=a.n_generated,
                                                             max_length=model.config.max_seq_length))
-    gsmis = [s for s, v in zip(gen.sequences, gen.is_valid) if v]
+    gsmis = [s for s, v in zip(gen.sequences, gen.is_valid) if v][:a.n_scored]
 
-    targets = []
-    for tf in a.targets:
+    def _load(tf):
+        out = []
         for line in Path(tf).read_text().splitlines():
             line = line.strip()
             if line and not line.startswith('#'):
-                targets.append(line.split()[0] if '\t' not in line else line.split('\t')[0])
+                out.append(line.split('\t')[0] if '\t' in line else line.split()[0])
+        return out
+    per_domain = {Path(tf).stem: _load(tf) for tf in a.targets}
+
+    print('[science] qed ablation (matched-seed, same molecules)...', flush=True)
+    qed = qed_ablation(reward_fn, reward_fn_ro, gsmis)
+    print('[science] joint skin+carc pass (with Wilson CI)...', flush=True)
+    joint = joint_pass_rate(reward_fn, gsmis)
+    print('[science] per-domain target support...', flush=True)
+    support = {dom: target_support(model, smis, device) for dom, smis in per_domain.items()}
+    support['generated_baseline'] = target_support(model, gsmis, device)
 
     report = {
-        'base': a.base, 'n_generated_valid': len(gsmis), 'n_targets': len(targets),
-        'qed_ablation': qed_ablation(reward_fn, reward_fn_ro, gsmis[:48]),
-        'joint_skin_carc_pass_rate_base': joint_pass_rate(reward_fn, gsmis[:48]),
-        'target_support': target_support(model, targets, device),
-        'generated_support': target_support(model, gsmis, device),   # baseline for comparison
+        'base': a.base, 'n_generated_scored': len(gsmis),
+        'per_domain_target_counts': {d: len(s) for d, s in per_domain.items()},
+        'qed_ablation': qed,
+        'joint_skin_carc_pass_rate_base': joint,
+        'per_domain_target_support': support,
     }
     if a.endpoint_history and Path(a.endpoint_history).exists():
         report['abstention_trajectory'] = abstention_trajectory(
             json.loads(Path(a.endpoint_history).read_text()))
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(json.dumps(report, indent=2, default=str))
+    tmp = str(a.out) + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write(json.dumps(report, indent=2, default=str)); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp, str(a.out))
+    print('[science] WROTE', a.out, flush=True)
     print(json.dumps(report, indent=2, default=str))
 
 

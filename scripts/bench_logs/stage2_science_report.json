@@ -1,0 +1,89 @@
+{
+  "base": "/data/chemiker/data/pubchem_stage1/pubchem_ar_stage1.best.pt",
+  "n_generated_scored": 48,
+  "per_domain_target_counts": {
+    "uv_filters": 24,
+    "bee_safe": 739,
+    "bee_toxic": 296
+  },
+  "qed_ablation": {
+    "n": 48,
+    "mean_reward_qed_active": 0.6923481234646053,
+    "mean_reward_qed_reportonly": 0.7061111250594189,
+    "mean_abs_delta": 0.01875624577426221,
+    "rank_correlation": 0.9535388623534522
+  },
+  "joint_skin_carc_pass_rate_base": {
+    "n_scored": 48,
+    "n_passed": 33,
+    "joint_pass_rate": 0.6875,
+    "wilson95_ci": [
+      0.5466666274950367,
+      0.800544878322685
+    ],
+    "thr": 0.5
+  },
+  "per_domain_target_support": {
+    "uv_filters": {
+      "n": 24,
+      "mean_per_token_loglik": -0.46381740943710187
+    },
+    "bee_safe": {
+      "n": 250,
+      "mean_per_token_loglik": -0.8651741010214848
+    },
+    "bee_toxic": {
+      "n": 250,
+      "mean_per_token_loglik": -0.7637920538925056
+    },
+    "generated_baseline": {
+      "n": 48,
+      "mean_per_token_loglik": -0.4834877097759251
+    }
+  },
+  "abstention_trajectory": {
+    "abstain_NumRadicalElectrons": {
+      "first": 0.0,
+      "last": 0.0,
+      "max": 0.0,
+      "delta": 0.0
+    },
+    "abstain_carcinogenicity": {
+      "first": 0.0,
+      "last": 0.0,
+      "max": 0.0,
+      "delta": 0.0
+    },
+    "abstain_molecular_weight": {
+      "first": 0.0,
+      "last": 0.0,
+      "max": 0.0,
+      "delta": 0.0
+    },
+    "abstain_num_rings": {
+      "first": 0.0,
+      "last": 0.0,
+      "max": 0.0,
+      "delta": 0.0
+    },
+    "abstain_qed": {
+      "first": 0.0,
+      "last": 0.0,
+      "max": 0.0,
+      "delta": 0.0
+    },
+    "abstain_sa": {
+      "first": 0.0,
+      "last": 0.0,
+      "max": 0.0,
+      "delta": 0.0
+    },
+    "abstain_skin": {
+      "first": 0.0,
+      "last": 0.0,
+      "max": 0.0,
+      "delta": 0.0
+    },
+    "enrichment_detected": false
+  }
+}
