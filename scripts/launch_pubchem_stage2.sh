@@ -22,8 +22,10 @@ RUNDIR=/data/chemiker/data/pubchem_stage2
 BASE=$S1/pubchem_ar_stage1.best.pt
 VOCAB=$S1/pubchem_ar_stage1.vocab.json
 OBJ=config/objectives_pubchem_safe_stage2_soft.yaml
-OUT=$RUNDIR/pubchem_safe_stage2.pt
-LOG=$RUNDIR/pubchem_safe_stage2.train.log
+# Honest labelling (Pi Gate-1): this is an INTERIM skin/carcinogenicity QSAR safety stage, NOT
+# the completed Case-A/Case-B v0.3 safety stage — the checkpoint name must not over-claim "safe".
+OUT=$RUNDIR/pubchem_stage2_skincarc_interim.pt
+LOG=$RUNDIR/pubchem_stage2_skincarc_interim.train.log
 
 GPU=${GPU:-0}                       # RL trainer is single-GPU (agent + frozen prior)
 MAX_LOADAVG=${MAX_LOADAVG:-24}
