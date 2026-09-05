@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
-# Gate-3 no-clobber launcher — PubChem Stage-2 SAFETY finetune (all-soft, Phase-1a compliant).
+# Gate-3 FRESH launcher — PubChem Stage-2 INTERIM skin/carc QSAR safety finetune (all-soft).
 #
-# finetune_rl.py has no in-process preflight (unlike the streaming trainer), so ALL launch guards
-# live here and run BEFORE any file is created:
-#   1. pins the chemiker interpreter + repo cwd,
-#   2. VERIFIES the frozen inputs by sha256 (base checkpoint, base vocab, objectives config) —
-#      abort on any mismatch,
-#   3. refuses if ANY output (incl the train log) already exists (never truncates; set -o noclobber),
-#   4. refuses on a busy host (loadavg) or an already-hot target GPU,
-# THEN execs finetune_rl with the ALL-SOFT config and the EXPLICIT --vocab (the .best.vocab.json
-# default does not exist -> a silent 52-token fallback -> shape error).
-#
-# Overnight/detached use:  cd /home/karwath/dev_new/chemiker && nohup setsid bash scripts/launch_pubchem_stage2.sh &
+# Signed production launch. NO environment overrides (GPU/threshold/cadence/wall are HARDCODED so
+# the signed command is fixed — Pi blocker D). Fail-fasts BEFORE creating any file:
+#   1. pins interpreter + repo cwd; requires a CLEAN tracked tree; records the commit,
+#   2. VERIFIES sha256 of the DATA (base ckpt, base vocab, objectives config), the CODE
+#      (finetune_rl.py, reward.py, reinforce.py) AND the MODELS (cached Jaqpot 2081/2082 pkls —
+#      those bytes define the objective) — abort on any mismatch,
+#   3. no-clobber on EVERY output incl .ckpt.pt/.lock/.COMPLETE/log (never truncates; noclobber),
+#   4. free-space + target-GPU free-memory/utilisation + load + GPU-temp gates,
+# writes a run manifest (all hashes + commit) THEN execs finetune_rl. For RESUME use the SEPARATE
+# scripts/resume_pubchem_stage2.sh (this fresh launcher refuses any pre-existing .ckpt.pt).
 set -Eeuo pipefail
 set -o noclobber
 
@@ -22,65 +21,84 @@ RUNDIR=/data/chemiker/data/pubchem_stage2
 BASE=$S1/pubchem_ar_stage1.best.pt
 VOCAB=$S1/pubchem_ar_stage1.vocab.json
 OBJ=config/objectives_pubchem_safe_stage2_soft.yaml
-# Honest labelling (Pi Gate-1): this is an INTERIM skin/carcinogenicity QSAR safety stage, NOT
-# the completed Case-A/Case-B v0.3 safety stage — the checkpoint name must not over-claim "safe".
-OUT=$RUNDIR/pubchem_stage2_skincarc_interim.pt
+OUT=$RUNDIR/pubchem_stage2_skincarc_interim.pt     # honest interim name (Pi Gate-1)
 LOG=$RUNDIR/pubchem_stage2_skincarc_interim.train.log
 
-GPU=${GPU:-0}                       # RL trainer is single-GPU (agent + frozen prior)
-MAX_LOADAVG=${MAX_LOADAVG:-24}
-MAX_GPU_TEMP=${MAX_GPU_TEMP:-80}
-CKPT_EVERY=${CKPT_EVERY:-25}        # RL checkpoint cadence (steps) — resumable
-MAX_WALL=${MAX_WALL:-14400}         # wall-clock safety cap (s): checkpoint + stop, then --resume
+# HARDCODED runtime params (no env overrides — signed).
+GPU=0
+MAX_LOADAVG=24
+MAX_GPU_TEMP=80
+MAX_GPU_MEM_MIB=1000        # target GPU must be essentially free
+MAX_GPU_UTIL=20
+MIN_FREE_GB=50
+CKPT_EVERY=25
+MAX_WALL=14400
 
-# Trusted input hashes (VERIFIED here; abort on mismatch).
+# Trusted hashes (VERIFIED; abort on mismatch).
 BASE_SHA=c961964e490c06b52b431d668921677d3bd88185e4769addbcef36b7d8888902
 VOCAB_SHA=46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96
 OBJ_SHA=fd75d2ad890220053cd76c3f98a405f75b06d67ddd7269de60c1cf97a28f89ae
+FINETUNE_SHA=61cb3bae3c70c64fbeb03126d5c705269dc045517bea269c3950beb4fff97790
+REWARD_SHA=0e85b7547d3bc6b37b443bbeb79cbcf10ced5f6bad475b18f47eb08b244a51d2
+REINFORCE_SHA=e7844fcbb331ccdb843e2c66dddd84b4efff8ec30e8218b3563f562270e1ee18
+JAQPOT_2081_SHA=060fc935fb44b408615ae82549a1348fbb59ee0531f680926fa2a810b85236dd
+JAQPOT_2082_SHA=5b5e3c746a1b500cbad6e437d1b3080413ed7030e6d0468f57b73dbb04226629
 
 cd "$REPO"
 
-# 1. verify the frozen inputs by sha256.
 _check_sha () {  # <path> <expected> <label>
   local got; got=$(sha256sum "$1" | cut -d' ' -f1)
   if [ "$got" != "$2" ]; then echo "REFUSE: $3 sha256 $got != expected $2" >&2; exit 1; fi
-  echo "verified $3 sha256 $got" >&2
+  echo "verified $3 $got" >&2
 }
-_check_sha "$BASE"  "$BASE_SHA"  "base-checkpoint"
-_check_sha "$VOCAB" "$VOCAB_SHA" "base-vocab"
-_check_sha "$OBJ"   "$OBJ_SHA"   "objectives-config"
 
-# 2. no-clobber: refuse if ANY output already exists; NEVER truncate. (Scope guard: only
-#    pubchem_stage2/ is ever written — never stage1/, zinc/, diffusion/, or any rl_*.)
+# 1. clean tracked tree + record commit (provenance).
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+  echo "REFUSE: tracked tree is dirty — commit/stash before a signed launch." >&2; exit 1
+fi
+COMMIT=$(git rev-parse HEAD)
+
+# 2. verify data + code + model hashes.
+_check_sha "$BASE"  "$BASE_SHA"  base-checkpoint
+_check_sha "$VOCAB" "$VOCAB_SHA" base-vocab
+_check_sha "$OBJ"   "$OBJ_SHA"   objectives-config
+_check_sha scripts/finetune_rl.py     "$FINETUNE_SHA"  code:finetune_rl.py
+_check_sha chemiker/rl/reward.py      "$REWARD_SHA"    code:reward.py
+_check_sha chemiker/rl/reinforce.py   "$REINFORCE_SHA" code:reinforce.py
+_check_sha data/cache/jaqpot/2081.pkl "$JAQPOT_2081_SHA" model:2081.pkl
+_check_sha data/cache/jaqpot/2082.pkl "$JAQPOT_2082_SHA" model:2082.pkl
+
+# 3. no-clobber (fresh mode refuses ANY pre-existing output incl .ckpt.pt/.lock/.COMPLETE).
 mkdir -p "$RUNDIR"
-for f in "$OUT" "$OUT".vocab.json "$OUT".ckpt.pt "$OUT".lock "$LOG"; do
-  if [ -e "$f" ]; then echo "REFUSE: output already exists (won't clobber): $f" >&2; exit 1; fi
+for f in "$OUT" "$OUT".vocab.json "$OUT".ckpt.pt "$OUT".ckpt.pt.prev "$OUT".lock \
+         "$OUT".COMPLETE "$OUT".samples.txt "$LOG"; do
+  if [ -e "$f" ]; then echo "REFUSE: output exists (fresh mode; use resume launcher): $f" >&2; exit 1; fi
 done
 
-# 3. load gate.
+# 4. resource gates.
+FREE_GB=$(df -BG "$RUNDIR" | awk 'NR==2{gsub(/G/,"",$4); print $4}')
+[ "${FREE_GB:-0}" -lt "$MIN_FREE_GB" ] && { echo "REFUSE: free ${FREE_GB}G < ${MIN_FREE_GB}G" >&2; exit 1; }
 LOAD1=$(cut -d' ' -f1 /proc/loadavg)
-if awk -v l="$LOAD1" -v m="$MAX_LOADAVG" 'BEGIN{exit !(l>m)}'; then
-  echo "REFUSE: loadavg $LOAD1 > MAX_LOADAVG $MAX_LOADAVG" >&2; exit 1
-fi
+awk -v l="$LOAD1" -v m="$MAX_LOADAVG" 'BEGIN{exit !(l>m)}' && { echo "REFUSE: loadavg $LOAD1 > $MAX_LOADAVG" >&2; exit 1; }
+read -r GMEM GUTIL GTEMP < <(nvidia-smi -i "$GPU" \
+  --query-gpu=memory.used,utilization.gpu,temperature.gpu --format=csv,noheader,nounits | tr ',' ' ')
+[ "${GMEM:-99999}" -gt "$MAX_GPU_MEM_MIB" ] && { echo "REFUSE: GPU $GPU mem ${GMEM}MiB > ${MAX_GPU_MEM_MIB}" >&2; exit 1; }
+[ "${GUTIL:-100}" -gt "$MAX_GPU_UTIL" ] && { echo "REFUSE: GPU $GPU util ${GUTIL}% > ${MAX_GPU_UTIL}%" >&2; exit 1; }
+[ "${GTEMP:-999}" -gt "$MAX_GPU_TEMP" ] && { echo "REFUSE: GPU $GPU temp ${GTEMP}C > ${MAX_GPU_TEMP}C" >&2; exit 1; }
 
-# 4. GPU temperature gate (target GPU only).
-T=$(nvidia-smi -i "$GPU" --query-gpu=temperature.gpu --format=csv,noheader,nounits)
-if [ "${T:-0}" -gt "$MAX_GPU_TEMP" ]; then
-  echo "REFUSE: target GPU $GPU at ${T}C > ${MAX_GPU_TEMP}C" >&2; exit 1
-fi
+# 5. run manifest (provenance) then hand off.
+cat > "$RUNDIR"/launch_manifest.json <<JSON
+{"mode":"fresh","commit":"$COMMIT","gpu":$GPU,"free_gb":$FREE_GB,"loadavg":"$LOAD1",
+ "gpu_mem_mib":$GMEM,"gpu_util":$GUTIL,"gpu_temp":$GTEMP,
+ "base_sha256":"$BASE_SHA","vocab_sha256":"$VOCAB_SHA","objectives_sha256":"$OBJ_SHA",
+ "finetune_sha256":"$FINETUNE_SHA","reward_sha256":"$REWARD_SHA","reinforce_sha256":"$REINFORCE_SHA",
+ "jaqpot_2081_sha256":"$JAQPOT_2081_SHA","jaqpot_2082_sha256":"$JAQPOT_2082_SHA"}
+JSON
 
-echo "launch preflight OK (inputs verified, outputs clear, load=$LOAD1, GPU $GPU ${T}C); starting…" >&2
-
-# 5. hand off — ALL-SOFT config + EXPLICIT vocab. Reward hyperparams (sigma 80 / steps 150 /
-#    batch 64 / lr 1e-4) come from the config. AMP is not used by the RL trainer.
+echo "launch preflight OK (clean tree @ $COMMIT; hashes verified; free ${FREE_GB}G; GPU $GPU mem ${GMEM} util ${GUTIL}% ${GTEMP}C); starting…" >&2
 exec env CUDA_VISIBLE_DEVICES="$GPU" "$PY" scripts/finetune_rl.py \
-  --base "$BASE" \
-  --vocab "$VOCAB" \
-  --objectives "$OBJ" \
-  --jaqpot-mode offline \
-  --device cuda \
-  --eval-samples 300 \
-  --checkpoint-every "$CKPT_EVERY" \
-  --max-wall-seconds "$MAX_WALL" \
+  --base "$BASE" --vocab "$VOCAB" --objectives "$OBJ" \
+  --jaqpot-mode offline --device cuda --eval-samples 300 \
+  --checkpoint-every "$CKPT_EVERY" --max-wall-seconds "$MAX_WALL" \
   --output "$OUT" \
   > "$LOG" 2>&1

@@ -1,7 +1,8 @@
 """Tests for scripts/build_stage2_eval_set.py -- the frozen Stage-2/3 eval set.
 
-Runs entirely against a TINY synthetic corpus, a mock holdout JSON, and a small
-SeenSet built in a tmp dir. NEVER touches the real 120M-row corpus.
+Runs entirely against a TINY synthetic corpus, a mock holdout JSON, a small
+SeenSet, and a tiny FAKE Stage-1 bundle, all built in a tmp dir. NEVER touches
+the real 120M-row corpus / 1.4 GB bundle.
 """
 
 import json
@@ -42,7 +43,7 @@ def corpus(tmp_path):
     with open(path, 'w') as f:
         for i in range(N_ROWS):
             f.write(f'{_synthetic_smiles(i)}\tc{i}\n')
-    SmilesIndex.build(str(path), smiles_col=0, id_col=1)   # writes .idx.npy sidecar
+    SmilesIndex.build(str(path), smiles_col=0, id_col=1)   # writes .idx.npy + .idx.json
     return str(path)
 
 
@@ -60,6 +61,35 @@ def _ik_of(smiles):
 
 def _empty_seenset():
     return SeenSet(backend='exact', key='inchikey')
+
+
+def _write_bundle(path, sampled_sha256, sampled_path='seen.pkl'):
+    """Write a TINY fake Stage-1 checkpoint bundle attesting a sampled_sha256.
+
+    Mirrors where train_pubchem_streaming stores the attestation
+    (``state.budget.sampled_sha256`` / ``sampled_path``); read via torch.load.
+    """
+    import torch
+    torch.save({'state': {'budget': {'sampled_sha256': sampled_sha256,
+                                     'sampled_path': str(sampled_path)}}}, str(path))
+
+
+def _stage1_inputs(tmp_path, holdout_ids=(), seeded_iks=()):
+    """Build a holdout JSON + SeenSet .pkl + matching fake bundle on disk.
+
+    The fake bundle attests the sha256 of the SeenSet .pkl AS WRITTEN, so the
+    attestation gate passes for the correct pair.
+    """
+    holdout_path = tmp_path / 'holdout.json'
+    holdout_path.write_text(json.dumps({'ids': list(holdout_ids), 'smiles': []}))
+    seenset_path = tmp_path / 'seen.pkl'
+    ss = _empty_seenset()
+    if seeded_iks:
+        ss.add_keys(set(seeded_iks))
+    ss.save(seenset_path)
+    bundle_path = tmp_path / 'stage1.bundle.pt'
+    _write_bundle(bundle_path, bse.sha256_file(str(seenset_path)), seenset_path)
+    return holdout_path, seenset_path, bundle_path
 
 
 def _run(corpus, holdout_ids, seenset, n, seed=bse.STAGE2_EVAL_SEED):
@@ -105,6 +135,7 @@ def test_zero_overlap_with_holdout(corpus):
 # ---------------------------------------------------------------------------
 # (c) + (f) drawn InChIKeys are NOT in the seeded SeenSet; a seeded-in collision
 #     (same molecule in both corpus and SeenSet) is excluded from the output.
+#     The collision counts come from the INDEPENDENT recompute (Pi #4).
 # ---------------------------------------------------------------------------
 
 def test_seenset_molecules_excluded(corpus):
@@ -124,6 +155,7 @@ def test_seenset_molecules_excluded(corpus):
     assert kept_ids.isdisjoint({f'c{i}' for i in range(100)})
     assert r['n_excluded_seenset'] > 0
     assert r['n_seenset_collisions'] == 0
+    assert r['n_indep_unresolved'] == 0        # every kept mol re-keyed cleanly
     bse.assert_disjoint(r)
 
 
@@ -135,10 +167,16 @@ def test_assert_disjoint_raises_on_violation():
     bad2 = {'n_holdout_collisions': 0, 'n_seenset_collisions': 3}
     with pytest.raises(SystemExit):
         bse.assert_disjoint(bad2)
+    # An unresolved independent recompute is also fatal (cannot certify).
+    bad3 = {'n_holdout_collisions': 0, 'n_seenset_collisions': 0,
+            'n_indep_unresolved': 2}
+    with pytest.raises(SystemExit):
+        bse.assert_disjoint(bad3)
 
 
 # ---------------------------------------------------------------------------
-# (d) N respected, and shortfall reported when the index is exhausted.
+# (d) N respected exactly; shortfall reported (build_eval_set never fabricates),
+#     and --require-exact turns a shortfall into a hard failure (Pi #1).
 # ---------------------------------------------------------------------------
 
 def test_n_respected(corpus):
@@ -149,37 +187,117 @@ def test_n_respected(corpus):
 
 
 def test_shortfall_reported(corpus):
-    # Ask for more than the corpus can supply -> shortfall, no fabrication.
+    # build_eval_set itself reports (never fabricates); the exact-N gate lives in
+    # main() / assert_exact, so the low-level draw simply returns exhausted.
     ss = _empty_seenset()
     r = _run(corpus, set(), ss, n=10_000)
     assert r['n_kept'] < 10_000
     assert r['n_kept'] <= N_ROWS
     assert r['exhausted'] is True
     bse.assert_disjoint(r)
+    # The exact-N gate refuses this shortfall (Pi #1), but allows it when off.
+    with pytest.raises(SystemExit):
+        bse.assert_exact(r, require_exact=True)
+    bse.assert_exact(r, require_exact=False)   # must not raise
+
+
+def test_exact_n_shortfall_raises(tmp_path, corpus):
+    # End-to-end: request more than the corpus can supply -> main() FAILS with
+    # --require-exact (default), writing nothing; --no-require-exact publishes.
+    holdout_path, seenset_path, bundle_path = _stage1_inputs(tmp_path)
+    out_dir = tmp_path / 'pubchem_stage2'
+    argv = ['--corpus', corpus, '--holdout', str(holdout_path),
+            '--seenset', str(seenset_path), '--bundle', str(bundle_path),
+            '--out-dir', str(out_dir), '--n', '100000',
+            '--max-token-len', str(MAX_TOK), '--block-size', '64']
+    with pytest.raises(SystemExit):
+        bse.main(argv)
+    assert not out_dir.exists()                # exact-N failure -> nothing written
+
+    rc = bse.main(argv + ['--no-require-exact'])
+    assert rc == 0
+    smi = out_dir / 'stage2_eval_100k.smi'
+    manifest = json.loads((out_dir / 'stage2_eval_100k.manifest.json').read_text())
+    assert smi.exists()
+    rows = [ln for ln in smi.read_text().splitlines() if ln.strip()]
+    # Kept everything representable (no fabrication); short of the ask, exhausted.
+    assert 0 < len(rows) == manifest['N_kept'] < 100000
+    assert manifest['exhausted'] is True
 
 
 # ---------------------------------------------------------------------------
-# (e) manifest has the eval sha256 + input shas + zero collision counts, and the
-#     end-to-end write path produces the expected files.
+# (Pi #3) SeenSet attestation: an on-disk .pkl whose sha != the bundle-attested
+#         sampled_sha256 must abort (the exclusion set is not Stage-1's).
+# ---------------------------------------------------------------------------
+
+def test_seenset_attestation_mismatch_raises(tmp_path, corpus):
+    holdout_path, seenset_path, bundle_path = _stage1_inputs(tmp_path)
+    # Tamper the on-disk SeenSet AFTER the bundle attested the original sha.
+    ss = _empty_seenset()
+    ss.add_keys({_ik_of(_synthetic_smiles(0))})
+    ss.save(seenset_path)                        # different bytes -> sha changes
+    out_dir = tmp_path / 'pubchem_stage2'
+    with pytest.raises(SystemExit):
+        bse.main(['--corpus', corpus, '--holdout', str(holdout_path),
+                  '--seenset', str(seenset_path), '--bundle', str(bundle_path),
+                  '--out-dir', str(out_dir), '--n', '20',
+                  '--max-token-len', str(MAX_TOK), '--block-size', '64'])
+    assert not out_dir.exists()
+
+
+def test_bundle_without_attestation_raises(tmp_path, corpus):
+    holdout_path, seenset_path, _ = _stage1_inputs(tmp_path)
+    # A bundle whose state.budget carries NO sampled_sha256 cannot attest.
+    bad_bundle = tmp_path / 'no_att.bundle.pt'
+    import torch
+    torch.save({'state': {'budget': {}}}, str(bad_bundle))
+    with pytest.raises(SystemExit):
+        bse.read_seenset_attestation(str(bad_bundle))
+
+
+# ---------------------------------------------------------------------------
+# (Pi #4) The INDEPENDENT recompute catches a collision the selection-time key
+#         hid: a kept row carries a wrong/stale stored key, yet its FRESH
+#         InChIKey is in the SeenSet -> the proof must flag it.
+# ---------------------------------------------------------------------------
+
+def test_independent_proof_catches_planted_collision(corpus):
+    x_smiles = _synthetic_smiles(5)             # CCCCCCO
+    x_ik = _ik_of(x_smiles)
+    ss = _empty_seenset()
+    ss.add_keys({x_ik})
+    # Simulate selection having kept X with a WRONG (non-colliding) stored key.
+    kept = [(x_smiles, 'cX', 'AAAAAAAAAAAAAA-BBBBBBBBBB-C')]
+    # Independent recompute (Pi #4) IGNORES the stored key and re-derives it.
+    iks = bse.independent_inchikeys([s for (s, _m, _k) in kept],
+                                    dict(bse.STAGE1_STD_KWARGS), 1)
+    assert iks[0] == x_ik
+    n_seenset = sum(1 for k in iks if k is not None and bse.seenset_has_key(ss, k))
+    assert n_seenset == 1
+    # A result carrying that independently-found collision is refused.
+    with pytest.raises(SystemExit):
+        bse.assert_disjoint({'n_holdout_collisions': 0,
+                             'n_seenset_collisions': n_seenset,
+                             'n_indep_unresolved': 0})
+
+
+# ---------------------------------------------------------------------------
+# (e) manifest has the eval sha256 + input shas + attestation + zero collision
+#     counts, and the end-to-end write path produces the expected files.
 # ---------------------------------------------------------------------------
 
 def test_manifest_and_write(tmp_path, corpus):
-    # Build a real holdout JSON + a real SeenSet .pkl on disk so their shas hash.
-    holdout_path = tmp_path / 'holdout.json'
-    holdout_path.write_text(json.dumps({
-        'val_seed': 0, 'val_size': 3, 'source': corpus,
-        'ids': ['c0', 'c1', 'c2'], 'smiles': [],
-    }))
-    seenset_path = tmp_path / 'seen.pkl'
-    ss = _empty_seenset()
-    ss.add_keys({_ik_of(_synthetic_smiles(i)) for i in range(3, 8)})
-    ss.save(seenset_path)
+    # Real holdout JSON + SeenSet .pkl + matching fake bundle on disk.
+    seeded = {_ik_of(_synthetic_smiles(i)) for i in range(3, 8)}
+    holdout_path, seenset_path, bundle_path = _stage1_inputs(
+        tmp_path, holdout_ids=['c0', 'c1', 'c2'], seeded_iks=seeded)
 
     out_dir = tmp_path / 'pubchem_stage2'
     rc = bse.main([
         '--corpus', corpus,
         '--holdout', str(holdout_path),
         '--seenset', str(seenset_path),
+        '--bundle', str(bundle_path),
         '--out-dir', str(out_dir),
         '--n', '40',
         '--seed', '7',
@@ -199,34 +317,58 @@ def test_manifest_and_write(tmp_path, corpus):
     # input shas present + correct.
     assert manifest['holdout_sha256'] == bse.sha256_file(str(holdout_path))
     assert manifest['seenset_sha256'] == bse.sha256_file(str(seenset_path))
+    assert manifest['corpus_sha256'] == bse.sha256_file(corpus)
     idx_npy = corpus + '.idx.npy'
     assert manifest['index_sha256'] == bse.sha256_file(idx_npy)
+    # attestation recorded + equal to the on-disk seenset sha.
+    assert manifest['seenset_attested_sha256'] == manifest['seenset_sha256']
+    assert manifest['bundle_path'] == str(bundle_path)
+    assert manifest['bundle_sha256'] == bse.sha256_file(str(bundle_path))
     # zero collision counts + provenance.
     assert manifest['n_holdout_collisions'] == 0
     assert manifest['n_seenset_collisions'] == 0
+    assert manifest['n_indep_unresolved'] == 0
+    assert manifest['require_exact'] is True
     assert manifest['seed'] == 7
     assert manifest['N_requested'] == 40
     assert manifest['N_kept'] == 40
     assert manifest['corpus_path'] == corpus
     assert manifest['n_candidates_scanned'] >= manifest['N_kept']
 
-    # eval file: N_kept rows, none from holdout, none from the seeded SeenSet.
+    # eval file: exactly N_kept rows, none from holdout, none from the SeenSet.
     rows = [ln for ln in eval_path.read_text().splitlines() if ln.strip()]
-    assert len(rows) == manifest['N_kept']
+    assert len(rows) == manifest['N_kept'] == 40
     kept_ids = {ln.split('\t')[1] for ln in rows}
     assert kept_ids.isdisjoint({'c0', 'c1', 'c2'})
 
 
+def test_manifest_written_last(tmp_path, corpus, monkeypatch):
+    # The manifest is the completion marker: if the run dies after the eval file
+    # but before the manifest, the eval file exists and NO manifest does (Pi #5).
+    holdout_path, seenset_path, bundle_path = _stage1_inputs(tmp_path)
+    out_dir = tmp_path / 'pubchem_stage2'
+
+    def _boom(*_a, **_k):
+        raise RuntimeError('crash before manifest')
+    monkeypatch.setattr(bse, 'write_manifest', _boom)
+
+    with pytest.raises(RuntimeError):
+        bse.main(['--corpus', corpus, '--holdout', str(holdout_path),
+                  '--seenset', str(seenset_path), '--bundle', str(bundle_path),
+                  '--out-dir', str(out_dir), '--n', '40',
+                  '--max-token-len', str(MAX_TOK), '--block-size', '64'])
+    assert (out_dir / 'stage2_eval_40.smi').exists()          # eval written first
+    assert not (out_dir / 'stage2_eval_40.manifest.json').exists()   # marker absent
+
+
 def test_dry_run_writes_nothing(tmp_path, corpus):
-    holdout_path = tmp_path / 'holdout.json'
-    holdout_path.write_text(json.dumps({'ids': ['c0'], 'smiles': []}))
-    seenset_path = tmp_path / 'seen.pkl'
-    _empty_seenset().save(seenset_path)
+    holdout_path, seenset_path, bundle_path = _stage1_inputs(tmp_path)
     out_dir = tmp_path / 'pubchem_stage2'
 
     rc = bse.main([
         '--corpus', corpus, '--holdout', str(holdout_path),
-        '--seenset', str(seenset_path), '--out-dir', str(out_dir),
+        '--seenset', str(seenset_path), '--bundle', str(bundle_path),
+        '--out-dir', str(out_dir),
         '--n', '20', '--seed', '1', '--max-token-len', str(MAX_TOK),
         '--block-size', '64', '--dry-run',
     ])
@@ -235,14 +377,24 @@ def test_dry_run_writes_nothing(tmp_path, corpus):
 
 
 def test_out_dir_stage1_guard(tmp_path, corpus):
-    holdout_path = tmp_path / 'holdout.json'
-    holdout_path.write_text(json.dumps({'ids': [], 'smiles': []}))
-    seenset_path = tmp_path / 'seen.pkl'
-    _empty_seenset().save(seenset_path)
+    holdout_path, seenset_path, bundle_path = _stage1_inputs(tmp_path)
     with pytest.raises(SystemExit):
         bse.main([
             '--corpus', corpus, '--holdout', str(holdout_path),
-            '--seenset', str(seenset_path),
+            '--seenset', str(seenset_path), '--bundle', str(bundle_path),
             '--out-dir', str(tmp_path / 'pubchem_stage1'),
             '--n', '5', '--max-token-len', str(MAX_TOK), '--block-size', '64',
         ])
+
+
+def test_out_dir_no_clobber(tmp_path, corpus):
+    # A second run into a dir already holding the target eval file is refused.
+    holdout_path, seenset_path, bundle_path = _stage1_inputs(tmp_path)
+    out_dir = tmp_path / 'pubchem_stage2'
+    argv = ['--corpus', corpus, '--holdout', str(holdout_path),
+            '--seenset', str(seenset_path), '--bundle', str(bundle_path),
+            '--out-dir', str(out_dir), '--n', '40', '--seed', '7',
+            '--max-token-len', str(MAX_TOK), '--block-size', '64']
+    assert bse.main(argv) == 0
+    with pytest.raises(SystemExit):
+        bse.main(argv)                            # eval + manifest already present
