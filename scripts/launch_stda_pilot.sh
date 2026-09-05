@@ -21,7 +21,7 @@ OUTDIR=/data/chemiker/data/stda_pilot        # production dir (dry-run uses a se
 # HARDCODED pilot params (signed).
 N_CONFORMERS=3; MAX_TAUTOMERS=4; SIGMA_EV=0.30; WORKERS=8; NICE=10
 SPECIES_TIMEOUTS=240,30,30; HARD_FAIL_FRAC=0.20; GLOBAL_WALL=3600; MAX_LOADAVG=24
-SENS_SIGMAS=0.20,0.30,0.40
+SENS_SIGMAS=0.20,0.30,0.40; MAX_TEMP_C=90; PAUSE_TEMP_C=85; PAUSE_SECONDS=30
 
 # Trusted hashes (VERIFIED; abort on mismatch).
 FROZEN_SHA=e5a61900aeb7a6905cc1b9c2fa03d05c2480353666d5bb5b903807889c9e93dd
@@ -31,8 +31,8 @@ PARAM1_SHA=51932398d21887a846b5e3d8c7b0039594db0f2ee0bf9846313a3440fe0856e3
 PARAM2_SHA=070c732715329a961780e6e3f14bc316db8a25b9579bf2605d47efa8917b8323
 XTB4STDARC_SHA=2807a07a2eb793bb782c8fd3bfcce36efba54b932bbcb1c2a781414f08c71019
 XTB_SHA=debf27a9e0fa4bfb5ca75aafe4b90d8211f08ec2f4a482f375a4987212eaa12a
-RUNNER_SHA=840009765ea4f136e56545e4970378a3e31a985285aaf5f706b60f4e7859bb3a
-WRAPPER_SHA=06a318278055b56ca78a4eb55f2127f60a2215499b82a7584f70e58a413e2bbb
+RUNNER_SHA=263316dbd20b9acc003acf09b0a0f89b09e8d7961c28ce206708ff5397f01670
+WRAPPER_SHA=69eb696cee514175d07b23dc24896168acece8f4a78bf3254c7b9bd85b3bf89b
 
 cd "$REPO"
 _check () { local got; got=$(sha256sum "$1" | cut -d' ' -f1)
@@ -61,4 +61,5 @@ exec "$PY" scripts/run_stda_pilot.py \
   --n-conformers "$N_CONFORMERS" --max-tautomers "$MAX_TAUTOMERS" --sigma-ev "$SIGMA_EV" \
   --workers "$WORKERS" --nice "$NICE" --species-timeouts "$SPECIES_TIMEOUTS" \
   --hard-fail-frac "$HARD_FAIL_FRAC" --global-wall-seconds "$GLOBAL_WALL" \
-  --max-loadavg "$MAX_LOADAVG" --sensitivity-sigmas "$SENS_SIGMAS" $DRY
+  --max-loadavg "$MAX_LOADAVG" --max-temp-c "$MAX_TEMP_C" --pause-temp-c "$PAUSE_TEMP_C" \
+  --pause-seconds "$PAUSE_SECONDS" --sensitivity-sigmas "$SENS_SIGMAS" $DRY

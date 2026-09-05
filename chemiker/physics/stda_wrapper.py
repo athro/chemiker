@@ -34,6 +34,13 @@ KB_HARTREE_PER_K = 3.166811563e-6      # Boltzmann constant in hartree/K
 UVB_BAND = (290.0, 320.0)
 UVA_BAND = (320.0, 400.0)
 F_ABOVE_NM = 340.0
+# Band-ratio denominator guard (Pi): a vanishing UVB integral turns uva/uvb into a spurious huge
+# ratio for a weak/dark absorber. The ratio is reported ONLY when there is real in-window
+# absorbance AND the denominator is a non-negligible share of it; otherwise it is None (undefined).
+MIN_WINDOW_INTEGRAL = 1e-3     # 290-400 nm total below this = "dark" in the UV -> ratio undefined
+MIN_DENOM_FRACTION = 0.05      # UVB must be >= this share of the window, else denominator vanishing
+                               # (below this the "ratio" is a 1/fraction artifact, not chemistry —
+                               # one-sided absorbers report ratio=None + rely on absolute integrals)
 
 # --- toolchain configuration (staged binaries on titan) ---------------------
 TOOLS_ROOT = Path(os.environ.get("CHEMIKER_TOOLS", "/data/chemiker/tools"))
@@ -219,12 +226,20 @@ def compute_metrics(exc: list[tuple[float, float]], sigma_ev: float) -> dict:
                 break
             cum += seg
     lead = max(bright, key=lambda p: p[1])
+    # DENOMINATOR GUARD (Pi): only form the ratio when the window has real absorbance AND UVB is a
+    # non-negligible share of it — else a vanishing denominator fakes a huge ratio for a dark
+    # absorber. The absolute integrals are always emitted so the (guarded-None) case is auditable.
+    window = uva + uvb
+    if window < MIN_WINDOW_INTEGRAL or uvb < MIN_DENOM_FRACTION * window or uvb <= 0.0:
+        ratio = None
+    else:
+        ratio = uva / uvb
     return {
         # ABSOLUTE band integrals exposed alongside the ratio (Pi item 1): a ratio built on a
         # near-zero UVB denominator is meaningless -> the denominator is emitted so it is auditable.
         "uva_integral": uva,
         "uvb_integral": uvb,                        # the ratio DENOMINATOR
-        "uva_uvb_ratio": (uva / uvb) if uvb > 0 else None,
+        "uva_uvb_ratio": ratio,
         "f_weighted_mean_nm": fw,
         "sum_f_above_340": sum_f_340,
         "lambda_c_nm": lambda_c,

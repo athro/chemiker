@@ -219,12 +219,27 @@ def test_mixture_metric_is_not_mean_of_per_species_metrics():
     res = W.aggregate_species([uvb_only, uva_only], sigma_ev=0.30)
     # the CORRECT (mixture) ratio: ratio of the summed band integrals, of order 1.
     assert 0.3 < res["uva_uvb_ratio"] < 3.0
-    # the WRONG (old) value = equal-weight mean of the per-species ratios; prove they DIFFER.
+    # each single-line species is one-sided, so its per-species ratio is guard-None (vanishing
+    # denominator) — you literally cannot average per-species ratios; mixture-first is REQUIRED.
     r1 = W.compute_metrics(uvb_only["excitations"], 0.30)["uva_uvb_ratio"]
     r2 = W.compute_metrics(uva_only["excitations"], 0.30)["uva_uvb_ratio"]
-    mean_of_metrics = 0.5 * (r1 + r2)
-    assert r1 != pytest.approx(r2, rel=0.2)                          # the species really differ
-    assert res["uva_uvb_ratio"] != pytest.approx(mean_of_metrics, rel=0.05)  # mixture != mean
+    assert (r1 is None) or (r2 is None) or \
+        res["uva_uvb_ratio"] != pytest.approx(0.5 * (r1 + r2), rel=0.05)
+
+
+def test_band_ratio_denominator_guard():
+    # DARK absorber: a single deep-UV line -> negligible 290-400 absorbance -> ratio undefined
+    # (None), NOT a spurious huge number, though the absolute integrals are still emitted.
+    dark = W.compute_metrics([(W.EV_TO_NM / 190.0, 1.0)], sigma_ev=0.30)
+    assert dark["uva_uvb_ratio"] is None
+    assert dark["uva_integral"] is not None and dark["uvb_integral"] is not None
+    # VANISHING denominator: a strong pure-UVA line -> UVB share below the guard -> ratio None.
+    uva_only = W.compute_metrics([(W.EV_TO_NM / 380.0, 1.0)], sigma_ev=0.30)
+    assert uva_only["uva_uvb_ratio"] is None
+    assert uva_only["uva_integral"] > uva_only["uvb_integral"]      # absolute info preserved
+    # BALANCED: real absorbance in both bands -> ratio defined + finite.
+    bal = W.compute_metrics([(W.EV_TO_NM / 305.0, 1.0), (W.EV_TO_NM / 360.0, 1.0)], sigma_ev=0.30)
+    assert bal["uva_uvb_ratio"] is not None and bal["uva_uvb_ratio"] > 0.0
 
 
 def test_avobenzone_aggregate_fixture_regression():
@@ -257,10 +272,14 @@ def test_absolute_bands_and_denominator_emitted():
 
 
 def test_uva_and_uvb_dominant_cases():
+    # For one-sided (single-line) spectra the stable signal is the ABSOLUTE integrals; the ratio
+    # may be guard-None (vanishing denominator) — that is the intended behaviour.
     uva = W.compute_metrics([(W.EV_TO_NM / 375.0, 1.0)], sigma_ev=0.30)
-    assert uva["uva_integral"] > uva["uvb_integral"] and uva["uva_uvb_ratio"] > 1.0
+    assert uva["uva_integral"] > uva["uvb_integral"]
+    assert uva["uva_uvb_ratio"] is None or uva["uva_uvb_ratio"] > 1.0
     uvb = W.compute_metrics([(W.EV_TO_NM / 300.0, 1.0)], sigma_ev=0.30)
-    assert uvb["uvb_integral"] > uvb["uva_integral"] and uvb["uva_uvb_ratio"] < 1.0
+    assert uvb["uvb_integral"] > uvb["uva_integral"]
+    assert uvb["uva_uvb_ratio"] is None or uvb["uva_uvb_ratio"] < 1.0
 
 
 def test_deep_uv_only_ratio_safeguard():

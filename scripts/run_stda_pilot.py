@@ -151,6 +151,19 @@ def _loadavg1():
         return 0.0
 
 
+def _max_cpu_temp_c():
+    """Hottest CPU/package temperature (deg C) from /sys/class/thermal, or None if unreadable
+    (Pi item 3: titan runs warm -> a real thermal monitor)."""
+    import glob
+    temps = []
+    for f in glob.glob('/sys/class/thermal/thermal_zone*/temp'):
+        try:
+            temps.append(int(open(f).read().strip()) / 1000.0)
+        except (OSError, ValueError):
+            pass
+    return max(temps) if temps else None
+
+
 def _cost_summary(results):
     """Aggregate per-stage timings across all converged species (Pi item 4)."""
     stages = {'xtb_opt': [], 'xtb4stda': [], 'stda': []}
@@ -172,7 +185,9 @@ def _cost_summary(results):
 def run_pilot(frozen_list, out_dir, *, n_conformers=3, max_tautomers=4, sigma_ev=0.30,
               workers=8, nice=10, species_timeouts=(240.0, 30.0, 30.0),
               hard_fail_frac=0.20, global_wall_seconds=3600.0, max_loadavg=None,
-              sensitivity_sigmas=(0.20, 0.30, 0.40), runner=_run_one, dry_run=False):
+              max_temp_c=90.0, pause_temp_c=85.0, pause_seconds=30.0,
+              temp_reader=_max_cpu_temp_c, sensitivity_sigmas=(0.20, 0.30, 0.40),
+              runner=_run_one, dry_run=False):
     out = Path(out_dir)
     for bad in _FORBIDDEN:
         if bad in str(out):
@@ -187,9 +202,14 @@ def run_pilot(frozen_list, out_dir, *, n_conformers=3, max_tautomers=4, sigma_ev
         'hard_fail_frac': hard_fail_frac, 'global_wall_seconds': global_wall_seconds,
         'max_loadavg': max_loadavg, 'git_commit': _git_commit(), 'tools': tool_manifest(),
     }
-    # real load gate (Pi item 2): refuse to start on an overloaded host.
+    manifest['max_temp_c'] = max_temp_c
+    manifest['pause_temp_c'] = pause_temp_c
+    # startup gates: refuse on an overloaded (Pi item 2) or already-too-hot (Pi item 3) host.
     if max_loadavg is not None and _loadavg1() > max_loadavg:
         raise SystemExit(f'loadavg {_loadavg1():.2f} > max_loadavg {max_loadavg}')
+    _t0temp = temp_reader() if temp_reader else None
+    if _t0temp is not None and _t0temp > max_temp_c:
+        raise SystemExit(f'CPU temp {_t0temp:.1f}C > max_temp_c {max_temp_c}C at start')
 
     out.mkdir(parents=True, exist_ok=True)
     man_path = out / 'run_manifest.json'      # written LAST = completion marker (Pi item 3)
@@ -207,27 +227,56 @@ def run_pilot(frozen_list, out_dir, *, n_conformers=3, max_tautomers=4, sigma_ev
 
     args = [(smi, name, params) for smi, name in mols]
     results, t0, aborted = [], time.time(), None
-    ex = None
+
+    def _thermal_gate():
+        """Return an abort-reason if too hot; PAUSE (sleep) while merely warm. (Pi item 3)"""
+        if temp_reader is None:
+            return None
+        t = temp_reader()
+        while t is not None and t > pause_temp_c and t <= max_temp_c:
+            logger.warning(f'thermal PAUSE: CPU {t:.1f}C > {pause_temp_c}C — sleeping {pause_seconds}s')
+            time.sleep(pause_seconds)
+            t = temp_reader()
+        if t is not None and t > max_temp_c:
+            return f'thermal ABORT: CPU {t:.1f}C > {max_temp_c}C'
+        return None
+
+    def _record(res):
+        results.append(res)
+        _atomic_write(out / f'mol_{res["name"]}.json', json.dumps(res, indent=2, default=str))
+
     if workers <= 1:
-        stream = (runner(a) for a in args)              # serial (also the unit-test path)
+        for a in args:                                   # serial (also the unit-test path)
+            if global_wall_seconds and (time.time() - t0) > global_wall_seconds:
+                aborted = f'global wall {global_wall_seconds}s exceeded'; break
+            aborted = _thermal_gate()
+            if aborted:
+                break
+            _record(runner(a))
     else:
         ex = cf.ProcessPoolExecutor(max_workers=workers,
                                     initializer=_worker_init, initargs=(nice,))
-        stream = ex.map(runner, args)
-    try:
-        for res in stream:
-            results.append(res)
-            _atomic_write(out / f'mol_{res["name"]}.json', json.dumps(res, indent=2, default=str))
-            if global_wall_seconds and (time.time() - t0) > global_wall_seconds:
-                aborted = f'global wall {global_wall_seconds}s exceeded after {len(results)} molecules'
-                break
-    except BaseException as e:                          # structured: any failure -> clean teardown
-        aborted = f'{type(e).__name__}: {e}'
-    finally:
-        if ex is not None:
-            # cancel queued work; running species are bounded by their per-stage timeouts, and
-            # each stage is its own process group (SIGKILL on timeout) so no orphaned xtb/stda.
-            ex.shutdown(wait=True, cancel_futures=True)
+        fut2arg = {ex.submit(runner, a): a for a in args}
+        try:
+            # REAL wall-clock cap (Pi item 2): as_completed enforces the deadline over the WHOLE
+            # run — if the batch does not finish within global_wall_seconds it raises, rather than
+            # only checking between completed results (which a hang could evade).
+            for fut in cf.as_completed(fut2arg, timeout=global_wall_seconds):
+                _record(fut.result())
+                aborted = _thermal_gate()
+                if aborted:
+                    break
+        except cf.TimeoutError:
+            aborted = f'global wall {global_wall_seconds}s exceeded (real deadline)'
+        except BaseException as e:                        # structured: any failure -> clean teardown
+            aborted = f'{type(e).__name__}: {e}'
+        finally:
+            for fut in fut2arg:
+                if not fut.done():
+                    fut.cancel()
+            # non-blocking teardown; running species are bounded by their per-stage timeouts and
+            # each stage is its own process group (SIGKILL on timeout) -> no orphaned xtb/stda.
+            ex.shutdown(wait=False, cancel_futures=True)
 
     hard_fail, reason = (False, 'aborted') if aborted else decide_hard_fail(results, hard_fail_frac)
     agg = [{'name': r['name'], 'uva_integral': r.get('uva_integral'),
@@ -270,7 +319,13 @@ def parse_args():
     p.add_argument('--global-wall-seconds', type=float, default=3600.0,
                    help='GLOBAL pilot wall cap (s); exceeding it aborts NEW work (Pi item 2)')
     p.add_argument('--max-loadavg', type=float, default=None,
-                   help='refuse to start if the 1-min loadavg exceeds this (real thermal/load gate)')
+                   help='refuse to start if the 1-min loadavg exceeds this (load gate)')
+    p.add_argument('--max-temp-c', type=float, default=90.0,
+                   help='CPU temperature ABORT threshold (deg C) — real thermal monitor (Pi item 3)')
+    p.add_argument('--pause-temp-c', type=float, default=85.0,
+                   help='CPU temperature PAUSE threshold (deg C): sleep while above it')
+    p.add_argument('--pause-seconds', type=float, default=30.0,
+                   help='sleep this long each time the pause temperature is exceeded')
     p.add_argument('--sensitivity-sigmas', default='0.20,0.30,0.40',
                    help='broadening widths for the per-metric sigma-sensitivity sweep (Pi item 4)')
     p.add_argument('--dry-run', action='store_true',
@@ -286,7 +341,8 @@ def main():
                     max_tautomers=a.max_tautomers, sigma_ev=a.sigma_ev, workers=a.workers,
                     nice=a.nice, species_timeouts=to, hard_fail_frac=a.hard_fail_frac,
                     global_wall_seconds=a.global_wall_seconds, max_loadavg=a.max_loadavg,
-                    sensitivity_sigmas=sig, dry_run=a.dry_run)
+                    max_temp_c=a.max_temp_c, pause_temp_c=a.pause_temp_c,
+                    pause_seconds=a.pause_seconds, sensitivity_sigmas=sig, dry_run=a.dry_run)
     print(json.dumps({k: man[k] for k in ('status', 'n_molecules', 'params', 'git_commit')
                       if k in man}, indent=2, default=str))
 

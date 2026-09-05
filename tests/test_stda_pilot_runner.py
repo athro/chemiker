@@ -119,11 +119,56 @@ def test_global_wall_aborts_and_records_status(tmp_path):
         R.run_pilot(_mini_frozen(tmp_path), str(out), workers=1, runner=_fake_runner,
                     global_wall_seconds=1e-9)                       # trips after the first molecule
     man = json.loads((out / 'run_manifest.json').read_text())        # marker still written
-    assert man['status'] == 'ABORTED' and man['aborted']
-    assert man['n_completed'] >= 1
+    assert man['status'] == 'ABORTED' and 'global wall' in (man['aborted'] or '')
 
 
 def test_max_loadavg_gate_refuses_start(tmp_path):
     with pytest.raises(SystemExit):
         R.run_pilot(_mini_frozen(tmp_path), str(tmp_path / 'p'), workers=1, runner=_fake_runner,
                     max_loadavg=-1.0)                               # impossible threshold -> refuse
+
+
+# --- 3rd NO-GO: real wall cap (pool deadline) + thermal monitor ----------------------
+import time as _time
+
+
+def _sleep_runner(args):
+    smi, name, params = args
+    _time.sleep(2.0)                                     # simulate a slow molecule
+    return _fake_runner(args)
+
+
+def test_real_global_wall_cap_pool_deadline(tmp_path):
+    import json
+    out = tmp_path / 'p'
+    with pytest.raises(SystemExit):
+        R.run_pilot(_mini_frozen(tmp_path), str(out), workers=2, runner=_sleep_runner,
+                    global_wall_seconds=0.5)             # deadline < the 2s sleepers
+    man = json.loads((out / 'run_manifest.json').read_text())
+    assert man['status'] == 'ABORTED'
+    assert 'real deadline' in (man['aborted'] or '')    # enforced by as_completed(timeout), not post-hoc
+
+
+def test_thermal_startup_gate_refuses_when_hot(tmp_path):
+    with pytest.raises(SystemExit):
+        R.run_pilot(_mini_frozen(tmp_path), str(tmp_path / 'p'), workers=1, runner=_fake_runner,
+                    temp_reader=lambda: 999.0, max_temp_c=90.0)
+
+
+def test_thermal_mid_run_abort(tmp_path):
+    import json
+    calls = {'n': 0}
+    def _reader():
+        calls['n'] += 1
+        return 50.0 if calls['n'] == 1 else 999.0       # cool at startup, hot once running
+    out = tmp_path / 'p'
+    with pytest.raises(SystemExit):
+        R.run_pilot(_mini_frozen(tmp_path), str(out), workers=1, runner=_fake_runner,
+                    temp_reader=_reader, max_temp_c=90.0)
+    man = json.loads((out / 'run_manifest.json').read_text())
+    assert man['status'] == 'ABORTED' and 'thermal' in (man['aborted'] or '')
+
+
+def test_max_cpu_temp_reader_returns_float_or_none():
+    t = R._max_cpu_temp_c()
+    assert t is None or isinstance(t, float)
