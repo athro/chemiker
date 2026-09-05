@@ -318,20 +318,29 @@ class MolecularRLTrainer:
 
     def _train_loop(self, steps, sigma, start_step, t0, checkpoint_path, save_every,
                     max_wall_seconds):
-        last_step, stopped_early, last_saved = start_step, False, None
+        # `completed_step` is the last FULLY-committed step; EVERY published checkpoint reflects a
+        # completed step's consistent state (model <-> step <-> history[-1] <-> presentations all
+        # agree). Per-step state (seen/presentations/history/endpoint/best_reward) is committed ONLY
+        # after a successful optimizer.step(), so a pre-mutation stop can never publish a checkpoint
+        # that mixes the offending batch's state with an unmutated model (Pi items 2+3).
+        completed_step, stopped_early, last_saved = start_step, False, None
 
         def _oom(e):
             return isinstance(e, getattr(torch.cuda, 'OutOfMemoryError', ())) or (
                 isinstance(e, RuntimeError) and 'out of memory' in str(e).lower())
 
+        def _stop_incomplete(reason, save_at):
+            self.stop_reason = reason
+            logger.warning(f'RL STOP INCOMPLETE: {reason} — output NOT promoted.')
+            if checkpoint_path and save_at is not None:
+                self.save_checkpoint(checkpoint_path, save_at, complete=False)  # consistent snapshot
+            return True
+
         for step in range(start_step + 1, steps + 1):
-            last_step = step
             self.agent.eval()  # disable dropout; grads still flow
 
-            # 1+2. Sample + SCORE ONCE via the full breakdowns (Pi item 4: one oracle pass drives
-            # the reward, the per-presentation provenance AND the endpoint diagnostics). OOM or an
-            # oracle/diagnostic failure here stops the run INCOMPLETE BEFORE any optimizer mutation
-            # (Pi item 3) — the model is never mutated on a bad batch.
+            # 1+2. Sample + SCORE ONCE via the full breakdowns. OOM or an oracle/generation failure
+            # here stops INCOMPLETE at the last COMPLETED step (nothing from this batch committed).
             try:
                 with torch.no_grad():
                     gen = self.agent.generate(
@@ -340,32 +349,13 @@ class MolecularRLTrainer:
             except BaseException as e:
                 reason = ('CUDA OOM (no fp32 fallback)' if _oom(e)
                           else f'oracle/generation failure: {type(e).__name__}: {e}')
-                self.stop_reason = reason
-                logger.warning(f'RL STOP at step {step} BEFORE optimizer step: {reason} — '
-                               f'checkpointing INCOMPLETE, output NOT promoted.')
-                if checkpoint_path and last_saved != start_step:
-                    self.save_checkpoint(checkpoint_path, last_step - 1, complete=False)
-                stopped_early = True
+                stopped_early = _stop_incomplete(reason, completed_step)
                 break
             rewards = np.array([b.reward for b in bds], dtype=np.float32)
             reward_t = torch.tensor(rewards, dtype=torch.float32, device=self.device)
-
-            # per-PRESENTATION provenance (Pi item 4): step, raw SMILES, validity, reward, raw
-            # endpoint values, AD factors, abstained terms — for EVERY presentation (incl invalids
-            # and duplicates), not a deduped sorted sample.
-            for s, b in zip(gen.sequences, bds):
-                self._presentations.append({
-                    'step': step, 'smiles': s, 'valid': bool(b.valid),
-                    'constraints_ok': bool(b.constraints_ok), 'reward': float(b.reward),
-                    'raw': {k: float(v) for k, v in b.raw.items()},
-                    'ad': {k: float(v) for k, v in b.ad_factors.items()},
-                    'abstained': list(b.abstained)})
-
-            # unique-molecule tracking (valid, canonical).
             step_smiles = {cs for s, v in zip(gen.sequences, gen.is_valid) if v
                            for cs in (_canonical(s),) if cs}
             new_unique = len(step_smiles - self.seen_smiles)
-            self.seen_smiles |= step_smiles
             n_batch = max(len(gen.sequences), 1)
 
             # 3. loss (forward with grad — allocates but does NOT mutate params yet).
@@ -380,11 +370,7 @@ class MolecularRLTrainer:
             except BaseException as e:
                 if not _oom(e):
                     raise
-                self.stop_reason = 'CUDA OOM in loss (no fp32 fallback)'
-                logger.warning(f'RL STOP at step {step} BEFORE optimizer step: {self.stop_reason}')
-                if checkpoint_path and last_saved != start_step:
-                    self.save_checkpoint(checkpoint_path, last_step - 1, complete=False)
-                stopped_early = True
+                stopped_early = _stop_incomplete('CUDA OOM in loss (no fp32 fallback)', completed_step)
                 break
 
             rec = {
@@ -395,38 +381,23 @@ class MolecularRLTrainer:
                 'validity': float(sum(bool(v) for v in gen.is_valid)) / n_batch,
                 'unique_frac': len(step_smiles) / n_batch,
                 'uniq_step': len(step_smiles), 'uniq_new': new_unique,
-                'uniq_total': len(self.seen_smiles),
+                'uniq_total': len(self.seen_smiles) + new_unique,
             }
-            diag = None
-            if step % self.cfg.log_every == 0 or step == 1:
-                diag = self.reward_fn.aggregate_breakdowns(bds)     # reuse — no 2nd oracle pass
-                self._endpoint_history.append(
-                    {'step': step, **{k: v for k, v in diag.items()
-                                      if k.startswith(('des_', 'abstain_', 'ad_'))
-                                      or k in ('mean_reward', 'validity', 'constraints_ok',
-                                               'n_active_objectives')}})
+            diag = (self.reward_fn.aggregate_breakdowns(bds)
+                    if (step % self.cfg.log_every == 0 or step == 1) else None)
 
             # ENDPOINT-SPECIFIC STOP CHECK *BEFORE* THE OPTIMIZER MUTATION (Pi item 3): a bad batch
-            # (non-finite loss/reward, validity/diversity collapse, abstention spike, regression)
-            # stops the run WITHOUT corrupting the model with the offending gradient.
+            # stops the run WITHOUT mutating the model — the published checkpoint is the last
+            # COMPLETED step (no offending-batch state committed anywhere -> never corrupt).
             trigger = self._check_triggers(rec, diag, step, self._stop_criteria) \
                 if self._stop_criteria else None
-            self.history.append(rec)
-            if step % self.cfg.log_every == 0 or step == 1:
-                logger.info(f'RL step {step}/{steps} | loss={rec["loss"]:.3f} | '
-                            f'mean_reward={rec["mean_reward"]:.3f} | validity={rec["validity"]:.3f} | '
-                            f'frac>0={rec["frac_nonzero"]:.2f} | uniq[step={rec["uniq_step"]} '
-                            f'new={rec["uniq_new"]} total={rec["uniq_total"]}]')
             if trigger:
-                self.stop_reason = trigger
-                logger.warning(f'RL STOP TRIGGER at step {step} (pre-step): {trigger} — '
-                               f'checkpointing INCOMPLETE, output NOT promoted.')
-                if checkpoint_path:
-                    self.save_checkpoint(checkpoint_path, step - 1, complete=False)  # pre-mutation
-                stopped_early = True
+                stopped_early = _stop_incomplete(f'stop trigger (pre-step): {trigger}', completed_step)
                 break
 
-            # 4. mutate (OOM-guarded).
+            # 4. mutate (OOM-guarded). On OOM here the model may be partially updated -> do NOT
+            # publish a new checkpoint; the last clean cadence checkpoint (completed_step) is the
+            # resume point.
             try:
                 self.optimizer.zero_grad()
                 loss.backward()
@@ -435,32 +406,46 @@ class MolecularRLTrainer:
             except BaseException as e:
                 if not _oom(e):
                     raise
-                self.stop_reason = 'CUDA OOM in backward/step (no fp32 fallback)'
-                logger.warning(f'RL STOP at step {step}: {self.stop_reason} — checkpointing '
-                               f'INCOMPLETE from the last clean step.')
-                if checkpoint_path and last_saved is not None:
-                    pass                # last cadence checkpoint is the clean resume point
-                stopped_early = True
+                stopped_early = _stop_incomplete('CUDA OOM in backward/step (no fp32 fallback)', None)
                 break
 
-            # monitor state (persisted for a deterministic, identity-complete resume — Pi item 2).
+            # COMMIT the step's state now that it completed -> the snapshot stays internally
+            # consistent for any checkpoint written below.
+            self.seen_smiles |= step_smiles
+            for s, b in zip(gen.sequences, bds):
+                self._presentations.append({
+                    'step': step, 'smiles': s, 'valid': bool(b.valid),
+                    'constraints_ok': bool(b.constraints_ok), 'reward': float(b.reward),
+                    'raw': {k: float(v) for k, v in b.raw.items()},
+                    'ad': {k: float(v) for k, v in b.ad_factors.items()},
+                    'abstained': list(b.abstained)})
+            self.history.append(rec)
+            if diag is not None:
+                self._endpoint_history.append(
+                    {'step': step, **{k: v for k, v in diag.items()
+                                      if k.startswith(('des_', 'abstain_', 'ad_'))
+                                      or k in ('mean_reward', 'validity', 'constraints_ok',
+                                               'n_active_objectives')}})
             if self._best_reward is None or rec['mean_reward'] > self._best_reward:
                 self._best_reward = rec['mean_reward']
+            completed_step = step
+            if step % self.cfg.log_every == 0 or step == 1:
+                logger.info(f'RL step {step}/{steps} | loss={rec["loss"]:.3f} | '
+                            f'mean_reward={rec["mean_reward"]:.3f} | validity={rec["validity"]:.3f} | '
+                            f'frac>0={rec["frac_nonzero"]:.2f} | uniq[step={rec["uniq_step"]} '
+                            f'new={rec["uniq_new"]} total={rec["uniq_total"]}]')
 
-            # checkpoint cadence — mid-run checkpoints are INCOMPLETE (Pi blocker 5/B).
+            # cadence / wall / signal checkpoints — all at the COMPLETED step (consistent).
             if checkpoint_path and save_every and (step % save_every == 0):
                 self.save_checkpoint(checkpoint_path, step, complete=False)
                 last_saved = step
-            # wall-clock cap: checkpoint + stop cleanly so --resume continues.
             if max_wall_seconds and (time.time() - t0) >= max_wall_seconds:
-                logger.info(f'RL wall cap {max_wall_seconds}s reached at step {step} — '
-                            f'checkpointing + stopping INCOMPLETE (resume with the resume launcher).')
+                logger.info(f'RL wall cap {max_wall_seconds}s reached at step {step} — INCOMPLETE.')
                 if checkpoint_path and last_saved != step:
                     self.save_checkpoint(checkpoint_path, step, complete=False)
                     last_saved = step
                 stopped_early = True
                 break
-            # signal (SIGTERM/SIGINT): same INCOMPLETE stop-and-resume path.
             if self._stop_requested:
                 logger.info(f'RL signal stop at step {step} — checkpointing INCOMPLETE.')
                 if checkpoint_path and last_saved != step:
@@ -469,12 +454,11 @@ class MolecularRLTrainer:
                 stopped_early = True
                 break
 
-        # Completion semantics (Pi blocker B): a run that finished every step is COMPLETE; a
-        # signal/wall stop is INCOMPLETE. Always write a final marker checkpoint with the flag.
+        # Completion marker at the last COMPLETED step.
         complete = not stopped_early
         self.last_complete = complete
-        if checkpoint_path and (complete or last_saved != last_step):
-            self.save_checkpoint(checkpoint_path, last_step, complete=complete)
-        logger.info(f'RL {"COMPLETE" if complete else "stopped INCOMPLETE"} at step {last_step}/'
+        if checkpoint_path and (complete or last_saved != completed_step):
+            self.save_checkpoint(checkpoint_path, completed_step, complete=complete)
+        logger.info(f'RL {"COMPLETE" if complete else "stopped INCOMPLETE"} at step {completed_step}/'
                     f'{steps} | unique generated molecules (valid, canonical): '
                     f'{len(self.seen_smiles):,}')

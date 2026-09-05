@@ -229,3 +229,41 @@ def test_ckpt_path_uses_append_not_with_suffix():
     assert str(out) + '.ckpt.pt' == '/x/pubchem_stage2_skincarc_interim.pt.ckpt.pt'
     # the OLD with_suffix bug produced a DIFFERENT name (desynced the shell launchers).
     assert str(out.with_suffix('.ckpt.pt')) != str(out) + '.ckpt.pt'
+
+
+# --- 4th NO-GO: PROVEN deterministic resume + consistent trigger/OOM checkpoint -------
+def test_deterministic_resume_is_bitwise_identical(tmp_path):
+    import numpy as _np
+    import random as _random
+    ck = tmp_path / 'rl.ckpt.pt'
+
+    def _seeded():
+        torch.manual_seed(0); _np.random.seed(0); _random.seed(0)
+        return _trainer(steps=4)
+
+    ref = _seeded(); ref.train(steps=4)                          # uninterrupted 1..4
+    ref_final = [p.detach().clone() for p in ref.agent.parameters()]
+    src = _seeded(); src.train(steps=2, checkpoint_path=str(ck), save_every=2)  # same trajectory, stop@2
+    res = _seeded(); start = res.load_checkpoint(str(ck))        # restore step-2 state (model+opt+RNG)
+    assert start == 2
+    res.train(steps=4, start_step=2)                             # replay 3,4
+    res_final = [p.detach().clone() for p in res.agent.parameters()]
+    # identity-complete resume: interrupted+resumed == uninterrupted, BITWISE.
+    assert all(torch.equal(a, b) for a, b in zip(ref_final, res_final))
+
+
+def test_trigger_checkpoint_is_internally_consistent(tmp_path):
+    from chemiker.rl.reinforce import DEFAULT_STOP_CRITERIA
+    ck = tmp_path / 'rl.ckpt.pt'
+    t = _trainer(steps=10)
+    crit = dict(DEFAULT_STOP_CRITERIA, grace_steps=2)           # 1,2 complete; 3 triggers (validity)
+    t.train(steps=10, checkpoint_path=str(ck), save_every=1, stop_criteria=crit)
+    assert t.last_complete is False and t.stop_reason
+    blob = torch.load(str(ck), map_location='cpu', weights_only=False)
+    # CONSISTENCY: step, history length, and max presentation step all agree (no offending batch
+    # committed) — the resume state is never a corrupt mix of an unmutated model + a later step.
+    assert blob['complete'] is False
+    assert blob['step'] == len(blob['history'])
+    assert all(h['step'] <= blob['step'] for h in blob['history'])
+    if blob['presentations']:
+        assert max(p['step'] for p in blob['presentations']) == blob['step']
