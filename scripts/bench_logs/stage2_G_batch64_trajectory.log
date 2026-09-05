@@ -1,0 +1,196 @@
+2026-09-05 02:01:39.863 | INFO     | chemiker.tokenizers.base:load:139 - Loaded vocabulary (128 tokens) from /data/chemiker/data/pubchem_stage1/pubchem_ar_stage1.vocab.json
+2026-09-05 02:01:41.040 | INFO     | chemiker.models.transformer:__init__:140 - TransformerGenerator: 99,477,504 parameters, vocab=128, d=768, layers=14, heads=12
+2026-09-05 02:01:41.074 | INFO     | chemiker.models.base:load:91 - Model loaded from /data/chemiker/data/pubchem_stage1/pubchem_ar_stage1.best.pt
+2026-09-05 02:01:42.277 | INFO     | chemiker.models.transformer:__init__:140 - TransformerGenerator: 99,477,504 parameters, vocab=128, d=768, layers=14, heads=12
+2026-09-05 02:01:42.316 | INFO     | chemiker.models.base:load:91 - Model loaded from /data/chemiker/data/pubchem_stage1/pubchem_ar_stage1.best.pt
+2026-09-05 02:01:42.323 | INFO     | chemiker.config:load_rl_config:562 - Loaded RL config from config/objectives_pubchem_safe_stage2_soft.yaml: 7 objectives, 0 constraints
+2026-09-05 02:01:42.333 | INFO     | chemiker.config:load_config:546 - Loaded configuration from config/default_config.yaml
+[0;93m2026-09-05 02:01:45.000898991 [W:onnxruntime:Default, device_discovery.cc:283 GetGpuDevices] Failed to detect devices under "/sys/class/drm/card0": device_discovery.cc:93 ReadFileContents Failed to open file: "/sys/class/drm/card0/device/vendor"[m
+2026-09-05 02:01:45.190 | INFO     | chemiker.oracles.jaqpot_oracle:__init__:192 - JaqpotOracle: authenticated (mode=offline)
+2026-09-05 02:01:45.191 | INFO     | chemiker.rl.builders:build_reward_function:43 - Jaqpot oracle enabled (mode=offline, models=['2081', '2082'])
+[02:01:56] Explicit valence for atom # 12 C, 5, is greater than permitted
+2026-09-05 02:01:56.015 | INFO     | chemiker.oracles.jaqpot_oracle:_offline_model:270 - Loaded Jaqpot model 2082 from disk cache (data/cache/jaqpot/2082.pkl)
+2026-09-05 02:01:56.279 | INFO     | chemiker.oracles.jaqpot_oracle:_offline_model:270 - Loaded Jaqpot model 2081 from disk cache (data/cache/jaqpot/2081.pkl)
+2026-09-05 02:01:57.173 | INFO     | chemiker.rl.reinforce:train:279 - RL fine-tuning: steps 1..12, batch=64, sigma=80.0, lr=0.0001, device=cuda, ckpt_every=5->/tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_G/g.ckpt.pt
+2026-09-05 02:02:13.436 | INFO     | chemiker.rl.reinforce:_train_loop:366 - RL step 1/12 | loss=2760.825 | mean_reward=0.648 | max_reward=0.813 | frac>0=1.00 | uniq_gen[step=64 new=64 total=64]
+[02:02:34] Can't kekulize mol.  Unkekulized atoms: 1 2 3 4 5 7 8 9 11 12 14 15 17 19 21 22 23 25 27 29 31 32 34 35 36
+[02:02:44] WARNING: not removing hydrogen atom without neighbors
+[02:02:44] WARNING: not removing hydrogen atom without neighbors
+[02:02:44] WARNING: not removing hydrogen atom without neighbors
+[02:02:44] WARNING: not removing hydrogen atom without neighbors
+[02:02:44] WARNING: not removing hydrogen atom without neighbors
+[02:02:44] WARNING: not removing hydrogen atom without neighbors
+[02:02:44] WARNING: not removing hydrogen atom without neighbors
+[02:02:45] WARNING: not removing hydrogen atom without neighbors
+[02:02:55] Can't kekulize mol.  Unkekulized atoms: 2 3 4 5 6 7 8 9 10 16 17 18 19
+2026-09-05 02:02:58.581 | INFO     | chemiker.rl.reinforce:save_checkpoint:188 - RL checkpoint saved at step 5 (INCOMPLETE) -> /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_G/g.ckpt.pt
+[02:03:27] SMILES Parse Error: extra close parentheses while parsing: CC1OCCC1N(C)c1ccc(C(=N)N)cc1)c1
+[02:03:27] SMILES Parse Error: check for mistakes around position 29:
+[02:03:27] N(C)c1ccc(C(=N)N)cc1)c1
+[02:03:27] ~~~~~~~~~~~~~~~~~~~~^
+[02:03:27] SMILES Parse Error: Failed parsing SMILES 'CC1OCCC1N(C)c1ccc(C(=N)N)cc1)c1' for input: 'CC1OCCC1N(C)c1ccc(C(=N)N)cc1)c1'
+[02:03:45] Can't kekulize mol.  Unkekulized atoms: 7 8 9 10 11
+[02:03:45] SMILES Parse Error: unclosed ring for input: 'COC(=O)c1cc2ccccc2c(-c2c(P(=O)(OC)OC)c(-c3cc4ccccc4c(-c4c(P(=O)(OC)OC)c(-c5cc6ccccc6c(N(C(C)C)C(C)C)c5P(=O)(OC)OC)c(-c5cc6ccccc6c(N)c5-c5cc6ccccc6cc5P(=O)(OC)OC)c4P(=O)(OC)OC)c3P(=O)(OC)OC)c)'
+[02:03:45] WARNING: not removing hydrogen atom without neighbors
+[02:03:45] WARNING: not removing hydrogen atom without neighbors
+[02:03:45] WARNING: not removing hydrogen atom without neighbors
+[02:03:45] WARNING: not removing hydrogen atom without neighbors
+[02:03:45] WARNING: not removing hydrogen atom without neighbors
+[02:03:45] WARNING: not removing hydrogen atom without neighbors
+[02:03:46] WARNING: not removing hydrogen atom without neighbors
+[02:03:46] WARNING: not removing hydrogen atom without neighbors
+2026-09-05 02:03:59.715 | INFO     | chemiker.rl.reinforce:_train_loop:366 - RL step 10/12 | loss=2927.383 | mean_reward=0.674 | max_reward=0.837 | frac>0=1.00 | uniq_gen[step=64 new=64 total=635]
+2026-09-05 02:04:02.185 | INFO     | chemiker.rl.reinforce:save_checkpoint:188 - RL checkpoint saved at step 10 (INCOMPLETE) -> /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_G/g.ckpt.pt
+[02:04:13] SMILES Parse Error: unclosed ring for input: 'CC1CCC2C(C1)C(C)(C)C1CCCNC12CCC1C(CCC2(C)C1CCC2(C)OC1OC(CO)C(O)C(O)C1O)C2C'
+[02:04:13] Can't kekulize mol.  Unkekulized atoms: 16 21 22 23 24 25 26
+2026-09-05 02:04:16.555 | INFO     | chemiker.rl.reinforce:save_checkpoint:188 - RL checkpoint saved at step 12 (COMPLETE) -> /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_G/g.ckpt.pt
+2026-09-05 02:04:16.555 | INFO     | chemiker.rl.reinforce:_train_loop:433 - RL COMPLETE at step 12/12 | unique generated molecules (valid, canonical): 761
+[02:04:21] Can't kekulize mol.  Unkekulized atoms: 29 30 31 32 33
+2026-09-05 02:04:22.147 | INFO     | chemiker.models.base:save:82 - Model saved to /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_G/g.pt
+2026-09-05 02:04:22.148 | INFO     | chemiker.tokenizers.base:save:129 - Saved vocabulary (128 tokens) to /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_G/g.vocab.json
+================================================================
+  Chemiker Stage-2 — RL multi-objective fine-tuning
+================================================================
+  Base: /data/chemiker/data/pubchem_stage1/pubchem_ar_stage1.best.pt (99,477,504 params)
+  Constraints: []
+  Objectives : skin(minimize)x1.0, carcinogenicity(minimize)x1.0, molecular_weight(band)x0.5, num_rings(sigmoid)x0.3, NumRadicalElectrons(sigmoid)x0.3, qed(maximize)x0.3, sa(minimize)x0.3
+
+--- Before fine-tuning ---
+    mean_reward       : 0.639
+    n_active_objectives: 7.000
+    validity          : 0.984
+    constraints_ok    : 0.984
+    des_skin          : 0.557
+    raw_skin          : 0.443
+    ad_skin           : 1.000
+    abstain_skin      : 0.000
+    des_carcinogenicity: 0.580
+    raw_carcinogenicity: 0.420
+    ad_carcinogenicity: 0.878
+    abstain_carcinogenicity: 0.000
+    des_molecular_weight: 0.904
+    raw_molecular_weight: 365.971
+    abstain_molecular_weight: 0.000
+    des_num_rings     : 0.953
+    raw_num_rings     : 2.111
+    abstain_num_rings : 0.000
+    des_NumRadicalElectrons: 0.869
+    raw_NumRadicalElectrons: 0.016
+    abstain_NumRadicalElectrons: 0.000
+    des_qed           : 0.539
+    raw_qed           : 0.539
+    abstain_qed       : 0.000
+    des_sa            : 0.591
+    raw_sa            : 3.043
+    abstain_sa        : 0.000
+
+--- Fine-tuning (12 steps, from step 0) ---
+Columns with non-finite values: Index(['BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI', 'BCUT2D_CHGLO',
+       'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI', 'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=36, stop=37, step=1)
+The corresponding SMILES are: 36    Oc1ccc2ccccc2c1/C=N/CCN(Cc1ccccc1)Cc1ccccc1.[Ac]
+Columns with non-finite values: Index(['BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI', 'BCUT2D_CHGLO',
+       'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI', 'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=36, stop=37, step=1)
+The corresponding SMILES are: 36    Oc1ccc2ccccc2c1/C=N/CCN(Cc1ccccc1)Cc1ccccc1.[Ac]
+Columns with non-finite values: Index(['BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI', 'BCUT2D_CHGLO',
+       'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI', 'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=2, stop=92, step=45)
+The corresponding SMILES are: 2      [Au].[Co].[Fe].[H-]
+47    [CH2-]c1ccccc1O.[K+]
+Columns with non-finite values: Index(['BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI', 'BCUT2D_CHGLO',
+       'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI', 'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=51, stop=52, step=1)
+The corresponding SMILES are: 51    O=C(O)CC(=O)CC(=O)[O-].[Na+]
+Columns with non-finite values: Index(['BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI', 'BCUT2D_CHGLO',
+       'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI', 'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=4, stop=5, step=1)
+The corresponding SMILES are: 4    Cc1cc2sc(C)c(C)c2[cH-]1.[Zr].c1ccc(-c2cccc3[cH...
+Columns with non-finite values: Index(['BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI', 'BCUT2D_CHGLO',
+       'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI', 'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=46, stop=47, step=1)
+The corresponding SMILES are: 46    CCCCCCCOC(=O)CC(C(=O)OCCCCCCC)S(=O)(=O)O.[H-]....
+Columns with non-finite values: Index(['MaxPartialCharge', 'MinPartialCharge', 'MaxAbsPartialCharge',
+       'MinAbsPartialCharge', 'BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI',
+       'BCUT2D_CHGLO', 'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI',
+       'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=7, stop=119, step=56)
+The corresponding SMILES are: 7     Cc1ccc(-n2c(-c3ccccc3)nc(C)c2C(=N[Se]C(C)(C)C)...
+63                           N.[Mo].[O]=[W].[O]=[V].[V]
+Columns with non-finite values: Index(['MaxPartialCharge', 'MinPartialCharge', 'MaxAbsPartialCharge',
+       'MinAbsPartialCharge', 'BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI',
+       'BCUT2D_CHGLO', 'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI',
+       'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=7, stop=119, step=56)
+The corresponding SMILES are: 7     Cc1ccc(-n2c(-c3ccccc3)nc(C)c2C(=N[Se]C(C)(C)C)...
+63                           N.[Mo].[O]=[W].[O]=[V].[V]
+Columns with non-finite values: Index(['MaxPartialCharge', 'MinPartialCharge', 'MaxAbsPartialCharge',
+       'MinAbsPartialCharge', 'BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI',
+       'BCUT2D_CHGLO', 'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI',
+       'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=0, stop=78, step=39)
+The corresponding SMILES are: 0                                     CC.S=C=NB=S
+39    O=C1N(c2ccccc2O)C=CN1c1ccc([As](=O)(O)O)cc1
+
+--- After fine-tuning ---
+Columns with non-finite values: Index(['BCUT2D_MWHI', 'BCUT2D_MWLOW', 'BCUT2D_CHGHI', 'BCUT2D_CHGLO',
+       'BCUT2D_LOGPHI', 'BCUT2D_LOGPLOW', 'BCUT2D_MRHI', 'BCUT2D_MRLOW'],
+      dtype='str')
+Rows with non-finite values with row_index: RangeIndex(start=2, stop=3, step=1)
+The corresponding SMILES are: 2    CC(C)(c1cccc(-n2[c-]cc(C(F)(F)F)n2)n1)c1cccc(-...
+    mean_reward       : 0.668  (+0.030)
+    n_active_objectives: 7.000  (+0.000)
+    validity          : 0.984  (+0.000)
+    constraints_ok    : 0.984  (+0.000)
+    des_skin          : 0.611  (+0.053)
+    raw_skin          : 0.389  (-0.053)
+    ad_skin           : 1.000  (+0.000)
+    abstain_skin      : 0.000  (+0.000)
+    des_carcinogenicity: 0.584  (+0.004)
+    raw_carcinogenicity: 0.416  (-0.004)
+    ad_carcinogenicity: 0.889  (+0.011)
+    abstain_carcinogenicity: 0.000  (+0.000)
+    des_molecular_weight: 0.978  (+0.074)
+    raw_molecular_weight: 358.911  (-7.061)
+    abstain_molecular_weight: 0.000  (+0.000)
+    des_num_rings     : 0.909  (-0.044)
+    raw_num_rings     : 3.048  (+0.937)
+    abstain_num_rings : 0.000  (+0.000)
+    des_NumRadicalElectrons: 0.881  (+0.012)
+    raw_NumRadicalElectrons: 0.000  (-0.016)
+    abstain_NumRadicalElectrons: 0.000  (+0.000)
+    des_qed           : 0.611  (+0.072)
+    raw_qed           : 0.611  (+0.072)
+    abstain_qed       : 0.000  (+0.000)
+    des_sa            : 0.589  (-0.003)
+    raw_sa            : 3.057  (+0.014)
+    abstain_sa        : 0.000  (+0.000)
+
+  Saved fine-tuned model -> /tmp/claude-1000/-home-karwath-dev-new-chemiker/cfbba734-d7ce-4f74-90a5-7a1a605eb6cb/scratchpad/stage2_G/g.pt  (COMPLETE)
+
+  Sample molecules:
+    CC(C)(C)c1ccc(N(c2ccc(C(C)(C)C)cc2)c2ccc3c(c2)C2(c4cc(C(C)(C)C)ccc4-3)c3cc(C4CCCCC4)ccc3-c3ccc(C4CCCCC4)cc32)cc1
+    C[C@@H](Oc1cc(-c2ccc3ncn(Cc4cc(Cl)cc(C(N)=O)c4)c3n2)cnc1N)c1cc(F)ccc1F
+    CC(OC(N)=O)c1nc(C(=O)O)cs1
+    O=C(CCC1CCN(S(=O)(=O)c2ccccc2)CC1)Nc1cccnc1
+    CC1CCCC2OC(CO)CC12
+    Cc1ccc(S(=O)(=O)N2CCN(C(=O)Oc3ccccc3)CC2)c(-c2ccc(C#N)cc2)c1F
+    O=C(Cc1ccccn1)c1ccc(Br)o1
+    CCN(C(=O)CNS(=O)(=O)c1ccc(C)cc1)C1CCCC1
+    COc1csc(Cc2cc(Cl)c(Cl)cc2OC)n1
+    Cc1cn(C2CO[C@H](CO)O2)c(=O)nc1NCCc1ccc2c(c1)CC(=O)N2
+    CCN/C(=N\Cc1ccsc1)NCCOc1cccc(Cl)c1.I
+    CC(C)(C)[Si](C)(C)OC(CCN1CCCC2C(c3ccnc4ccc(F)cc34)=CC(N)=NC21)c1ccc(F)cn1
+    COc1ccccc1Sc1ccc(CN)cc1C
+    CCSC(=S)Nc1cc(Cl)ccc1Cl
+    O=C1CC(c2c(OCOCc3ccccc3)ccc3ccccc23)CCN1
+================================================================
