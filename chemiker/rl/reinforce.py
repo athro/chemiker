@@ -24,6 +24,16 @@ from rdkit import Chem
 
 RL_CKPT_FORMAT = 'chemiker-rl-ckpt-1'
 
+# Predeclared runtime stop criteria (Pi blocker E). ANY trigger stops the run; the output is NOT
+# promoted (the run ends INCOMPLETE). Thresholds are conservative + declared here, overridable.
+DEFAULT_STOP_CRITERIA = {
+    'min_validity': 0.05,        # batch valid-SMILES fraction below this = validity collapse
+    'min_unique_frac': 0.02,     # distinct/valid fraction below this = diversity/mode collapse
+    'max_abstain': 0.90,         # any term abstaining on > this fraction = oracle/DoA failure spike
+    'reward_regression_frac': 0.4,  # mean_reward below this * running-best = endpoint regression
+    'grace_steps': 5,            # collapse/regression triggers are armed only after this many steps
+}
+
 from chemiker.config import GenerationConfig, RLOptimizationConfig
 from chemiker.models.base import BaseGenerator
 from chemiker.rl.reward import RewardFunction
@@ -98,6 +108,17 @@ class MolecularRLTrainer:
         # Cumulative set of distinct valid molecules generated over the whole run
         # (RL stages "see" generated, not sampled, molecules — hence canonical SMILES).
         self.seen_smiles: set = set()
+        # Provenance persisted in the checkpoint (Pi blocker B): recent generated samples and the
+        # per-endpoint diagnostic history over time (15 terminal examples are NOT provenance).
+        self._recent_samples: List[str] = []
+        self._endpoint_history: List[Dict] = []
+        self._samples_cap = 5000
+        self._stop_requested = False
+        self.last_complete = False        # set by train(): COMPLETE vs INCOMPLETE run
+        self.stop_reason = None            # set by train() when a stop-criterion (blocker E) fires
+        # Attested run identity (base/vocab/objectives/commit hashes), set by the caller before
+        # training; stored in every checkpoint so --resume refuses an UNRELATED checkpoint (Pi A).
+        self.run_identity: Optional[Dict] = None
 
     def _gen_config(self) -> GenerationConfig:
         return GenerationConfig(
@@ -112,37 +133,97 @@ class MolecularRLTrainer:
         return self.reward_fn.evaluate(gen.sequences)
 
     # ---- checkpoint / resume (Gate-3 runtime controls, Pi blocker 5) ----
-    def save_checkpoint(self, path, step: int) -> None:
-        """Atomic (tmp->rename) RL checkpoint: agent + optimizer + step + history + the
-        cumulative generated-molecule set + RNG, so --resume continues coherently."""
+    @staticmethod
+    def _fsync(path):
+        fd = os.open(str(path), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _fsync_dir(path):
+        d = os.open(os.path.dirname(os.path.abspath(str(path))) or '.', os.O_RDONLY)
+        try:
+            os.fsync(d)
+        finally:
+            os.close(d)
+
+    _REQUIRED_KEYS = ('format', 'step', 'agent_state', 'optimizer_state')
+
+    def save_checkpoint(self, path, step: int, *, complete: bool = False) -> None:
+        """DURABLE checkpoint (Pi blocker B): write a fresh temp, flush+FSYNC the file, ROTATE the
+        current good checkpoint to ``.prev`` (cheap rename — previous-generation preservation on a
+        corrupt/torn new write), atomically replace, then fsync the directory. ``complete``
+        distinguishes a run that finished all steps (COMPLETE) from a signal/wall stop (INCOMPLETE).
+        Persists generated samples + per-endpoint history alongside the resume state."""
         path = str(path)
-        cuda_rng = (torch.cuda.get_rng_state_all()
-                    if torch.cuda.is_available() else None)
+        tmp = path + '.tmp'
+        prev = path + '.prev'
+        cuda_rng = torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None
         blob = {
             'format': RL_CKPT_FORMAT,
             'step': int(step),
+            'complete': bool(complete),
+            'identity': self.run_identity,
             'agent_state': self.agent.state_dict(),
             'optimizer_state': self.optimizer.state_dict(),
             'history': self.history,
+            'endpoint_history': self._endpoint_history,
+            'samples': self._recent_samples,
             'seen_smiles': list(self.seen_smiles),
             'rng': {'torch': torch.get_rng_state(), 'cuda': cuda_rng,
                     'numpy': np.random.get_state(), 'python': random.getstate()},
             'cfg': {'sigma': self.cfg.sigma, 'batch_size': self.cfg.batch_size,
                     'learning_rate': self.cfg.learning_rate, 'steps': self.cfg.steps},
         }
-        tmp = path + '.tmp'
+        if os.path.exists(tmp):
+            os.remove(tmp)                              # stale temp from a killed prior write
         torch.save(blob, tmp)
+        self._fsync(tmp)
+        if os.path.exists(path):
+            os.replace(path, prev)                      # keep the last good generation
         os.replace(tmp, path)
-        logger.info(f'RL checkpoint saved at step {step} -> {path}')
+        self._fsync_dir(path)
+        logger.info(f'RL checkpoint saved at step {step} ({"COMPLETE" if complete else "INCOMPLETE"}) '
+                    f'-> {path}')
+
+    def _load_blob(self, path):
+        """torch.load + STRUCTURAL validation (Pi blocker B). Raises on truncated/foreign/missing-key."""
+        b = torch.load(str(path), map_location=self.device, weights_only=False)
+        if not isinstance(b, dict) or b.get('format') != RL_CKPT_FORMAT:
+            raise ValueError(f'{path}: not a {RL_CKPT_FORMAT} checkpoint (got {getattr(b, "get", lambda k: None)("format") if isinstance(b, dict) else type(b)})')
+        missing = [k for k in self._REQUIRED_KEYS if k not in b]
+        if missing:
+            raise ValueError(f'{path}: checkpoint missing keys {missing}')
+        return b
 
     def load_checkpoint(self, path) -> int:
-        """Restore agent/optimizer/history/seen-set/RNG; return the completed step."""
-        b = torch.load(str(path), map_location=self.device, weights_only=False)
-        if b.get('format') != RL_CKPT_FORMAT:
-            raise ValueError(f'{path}: not a {RL_CKPT_FORMAT} checkpoint (got {b.get("format")!r})')
+        """Restore agent/optimizer/history/samples/endpoint-history/seen-set/RNG; return the
+        completed step. If the primary file is corrupt/truncated, FALL BACK to the ``.prev``
+        generation (Pi blocker B), else fail loud."""
+        path = str(path)
+        try:
+            b = self._load_blob(path)
+        except Exception as e:
+            prev = path + '.prev'
+            if os.path.exists(prev):
+                logger.warning(f'RL resume: primary checkpoint unusable ({e}); '
+                               f'falling back to previous generation {prev}.')
+                b = self._load_blob(prev)
+            else:
+                raise
+        # Identity check (Pi A): refuse a checkpoint from a DIFFERENT run when both sides attest.
+        if self.run_identity is not None and b.get('identity') is not None \
+                and b['identity'] != self.run_identity:
+            raise ValueError(
+                f'checkpoint identity mismatch — refusing to resume an unrelated checkpoint.\n'
+                f'  checkpoint: {b["identity"]}\n  current:    {self.run_identity}')
         self.agent.load_state_dict(b['agent_state'])
         self.optimizer.load_state_dict(b['optimizer_state'])
         self.history = list(b.get('history', []))
+        self._endpoint_history = list(b.get('endpoint_history', []))
+        self._recent_samples = list(b.get('samples', []))
         self.seen_smiles = set(b.get('seen_smiles', []))
         rng = b.get('rng') or {}
         try:
@@ -157,24 +238,78 @@ class MolecularRLTrainer:
         except Exception as e:                       # RNG restore is best-effort
             logger.warning(f'RL resume: RNG restore skipped ({e})')
         step = int(b['step'])
-        logger.info(f'RL resume from {path}: completed_step={step}, '
+        logger.info(f'RL resume: completed_step={step} ({"COMPLETE" if b.get("complete") else "INCOMPLETE"}), '
                     f'seen_smiles={len(self.seen_smiles):,}, history={len(self.history)}')
         return step
 
+    def _check_triggers(self, rec, diag, step, crit):
+        """Return a predeclared stop-trigger reason (Pi blocker E) or None. ANY reason -> the run
+        stops INCOMPLETE and the output is not promoted."""
+        if not np.isfinite(rec['loss']) or not np.isfinite(rec['mean_reward']):
+            return f'non-finite loss/reward (loss={rec["loss"]}, mean_reward={rec["mean_reward"]})'
+        if step <= crit['grace_steps']:
+            return None
+        if rec['validity'] < crit['min_validity']:
+            return f'validity collapse ({rec["validity"]:.3f} < {crit["min_validity"]})'
+        if rec['unique_frac'] < crit['min_unique_frac']:
+            return f'diversity collapse ({rec["unique_frac"]:.3f} < {crit["min_unique_frac"]})'
+        if self._best_reward is not None and rec['mean_reward'] < \
+                crit['reward_regression_frac'] * self._best_reward:
+            return (f'endpoint regression (mean_reward {rec["mean_reward"]:.3f} < '
+                    f'{crit["reward_regression_frac"]} x running-best {self._best_reward:.3f})')
+        for k, v in (diag or {}).items():
+            if k.startswith('abstain_') and isinstance(v, (int, float)) and v > crit['max_abstain']:
+                return f'abstention spike ({k}={v:.2f} > {crit["max_abstain"]})'
+        return None
+
     def train(self, steps: Optional[int] = None, *, checkpoint_path=None,
               save_every: Optional[int] = None, max_wall_seconds: Optional[float] = None,
-              start_step: int = 0) -> List[Dict[str, float]]:
+              start_step: int = 0, stop_criteria: Optional[Dict] = None) -> List[Dict[str, float]]:
         steps = steps or self.cfg.steps
+        # Opt-in (the production command declares them; library default is OFF so plain
+        # trainer use is unaffected). Pass DEFAULT_STOP_CRITERIA to arm the blocker-E triggers.
+        self._stop_criteria = stop_criteria
+        self._best_reward = None
         sigma = self.cfg.sigma
         if start_step >= steps:
             logger.info(f'RL already complete (start_step={start_step} >= steps={steps}); '
                         f'no further steps.')
+            self.last_complete = True
             return self.history
         logger.info(f'RL fine-tuning: steps {start_step + 1}..{steps}, batch={self.cfg.batch_size}, '
                     f'sigma={sigma}, lr={self.cfg.learning_rate}, device={self.device}'
                     + (f', wall_cap={max_wall_seconds}s' if max_wall_seconds else '')
                     + (f', ckpt_every={save_every}->{checkpoint_path}' if (checkpoint_path and save_every) else ''))
         t0 = time.time()
+        last_step, stopped_early, last_saved = start_step, False, None
+
+        # SIGTERM/SIGINT -> checkpoint after the current step then stop INCOMPLETE (Pi blocker B).
+        import signal as _signal
+        self._stop_requested = False
+
+        def _on_signal(signum, _frame):
+            self._stop_requested = True
+            logger.info(f'RL received signal {signum}; will checkpoint + stop after this step.')
+        _old_handlers = {}
+        for _sig in (_signal.SIGTERM, _signal.SIGINT):
+            try:
+                _old_handlers[_sig] = _signal.signal(_sig, _on_signal)
+            except (ValueError, OSError):            # not the main thread -> skip (best-effort)
+                pass
+
+        try:
+            self._train_loop(steps, sigma, start_step, t0, checkpoint_path, save_every,
+                             max_wall_seconds)
+        finally:
+            for _sig, _h in _old_handlers.items():
+                try:
+                    _signal.signal(_sig, _h)
+                except (ValueError, OSError):
+                    pass
+        return self.history
+
+    def _train_loop(self, steps, sigma, start_step, t0, checkpoint_path, save_every,
+                    max_wall_seconds):
         last_step, stopped_early, last_saved = start_step, False, None
 
         for step in range(start_step + 1, steps + 1):
@@ -212,6 +347,7 @@ class MolecularRLTrainer:
             }
             new_unique = len(step_smiles - self.seen_smiles)
             self.seen_smiles |= step_smiles
+            n_batch = max(len(gen.sequences), 1)
 
             rec = {
                 'step': step,
@@ -219,6 +355,8 @@ class MolecularRLTrainer:
                 'mean_reward': float(rewards.mean()),
                 'max_reward': float(rewards.max()),
                 'frac_nonzero': float((rewards > 0).mean()),
+                'validity': float(sum(bool(v) for v in gen.is_valid)) / n_batch,
+                'unique_frac': len(step_smiles) / n_batch,
                 'uniq_step': len(step_smiles),
                 'uniq_new': new_unique,
                 'uniq_total': len(self.seen_smiles),
@@ -232,24 +370,66 @@ class MolecularRLTrainer:
                             f'uniq_gen[step={rec["uniq_step"]} '
                             f'new={rec["uniq_new"]} total={rec["uniq_total"]}]')
 
-            # checkpoint cadence (Pi blocker 5).
-            if checkpoint_path and save_every and (step % save_every == 0):
-                self.save_checkpoint(checkpoint_path, step)
-                last_saved = step
-            # wall-clock cap: checkpoint + stop cleanly so --resume continues.
-            if max_wall_seconds and (time.time() - t0) >= max_wall_seconds:
-                logger.info(f'RL wall cap {max_wall_seconds}s reached at step {step} — '
-                            f'checkpointing + stopping (resume with --resume).')
+            # provenance (Pi blocker B): keep recent generated samples + periodic per-endpoint
+            # diagnostics over time (abstention/desirability trajectory), not just 15 finals.
+            self._recent_samples.extend(sorted(step_smiles))
+            if len(self._recent_samples) > self._samples_cap:
+                self._recent_samples = self._recent_samples[-self._samples_cap:]
+            diag = None
+            if step % self.cfg.log_every == 0 or step == 1:
+                try:
+                    diag = self.reward_fn.evaluate(gen.sequences)
+                    self._endpoint_history.append(
+                        {'step': step, **{k: v for k, v in diag.items()
+                                          if k.startswith(('des_', 'abstain_', 'ad_'))
+                                          or k in ('mean_reward', 'validity', 'constraints_ok',
+                                                   'n_active_objectives')}})
+                except Exception as e:               # diagnostics must never kill the run
+                    logger.warning(f'RL endpoint diagnostics skipped at step {step}: {e}')
+
+            # predeclared stop criteria (Pi blocker E): ANY trigger stops INCOMPLETE, no promotion.
+            if self._best_reward is None or rec['mean_reward'] > self._best_reward:
+                self._best_reward = rec['mean_reward']
+            trigger = self._check_triggers(rec, diag, step, self._stop_criteria) \
+                if self._stop_criteria else None
+            if trigger:
+                self.stop_reason = trigger
+                logger.warning(f'RL STOP TRIGGER at step {step}: {trigger} — checkpointing '
+                               f'INCOMPLETE, output will NOT be promoted.')
                 if checkpoint_path and last_saved != step:
-                    self.save_checkpoint(checkpoint_path, step)
+                    self.save_checkpoint(checkpoint_path, step, complete=False)
                     last_saved = step
                 stopped_early = True
                 break
 
-        # final checkpoint (only if this exact step wasn't just written by cadence/wall-cap).
-        if checkpoint_path and last_saved != last_step:
-            self.save_checkpoint(checkpoint_path, last_step)
-        logger.info(f'RL {"stopped early" if stopped_early else "complete"} at step {last_step}/'
+            # checkpoint cadence — mid-run checkpoints are INCOMPLETE (Pi blocker 5/B).
+            if checkpoint_path and save_every and (step % save_every == 0):
+                self.save_checkpoint(checkpoint_path, step, complete=False)
+                last_saved = step
+            # wall-clock cap: checkpoint + stop cleanly so --resume continues.
+            if max_wall_seconds and (time.time() - t0) >= max_wall_seconds:
+                logger.info(f'RL wall cap {max_wall_seconds}s reached at step {step} — '
+                            f'checkpointing + stopping INCOMPLETE (resume with the resume launcher).')
+                if checkpoint_path and last_saved != step:
+                    self.save_checkpoint(checkpoint_path, step, complete=False)
+                    last_saved = step
+                stopped_early = True
+                break
+            # signal (SIGTERM/SIGINT): same INCOMPLETE stop-and-resume path.
+            if self._stop_requested:
+                logger.info(f'RL signal stop at step {step} — checkpointing INCOMPLETE.')
+                if checkpoint_path and last_saved != step:
+                    self.save_checkpoint(checkpoint_path, step, complete=False)
+                    last_saved = step
+                stopped_early = True
+                break
+
+        # Completion semantics (Pi blocker B): a run that finished every step is COMPLETE; a
+        # signal/wall stop is INCOMPLETE. Always write a final marker checkpoint with the flag.
+        complete = not stopped_early
+        self.last_complete = complete
+        if checkpoint_path and (complete or last_saved != last_step):
+            self.save_checkpoint(checkpoint_path, last_step, complete=complete)
+        logger.info(f'RL {"COMPLETE" if complete else "stopped INCOMPLETE"} at step {last_step}/'
                     f'{steps} | unique generated molecules (valid, canonical): '
                     f'{len(self.seen_smiles):,}')
-        return self.history

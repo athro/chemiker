@@ -129,6 +129,22 @@ def main():
         scaffolds_path=args.scaffolds)
     trainer = MolecularRLTrainer(agent, prior, reward_fn, rl_cfg.optimization, device)
 
+    # Attest the run identity into every checkpoint (Pi A): base + vocab + objectives hashes +
+    # commit, so --resume refuses an unrelated checkpoint. Set BEFORE the resume load.
+    from chemiker.training.checkpoint import sha256_file
+    import subprocess as _sp
+    try:
+        _commit = _sp.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True,
+                          timeout=10).stdout.strip()
+    except Exception:
+        _commit = None
+    trainer.run_identity = {
+        'base_sha256': sha256_file(args.base),
+        'vocab_sha256': sha256_file(vocab_path) if Path(vocab_path).exists() else None,
+        'objectives_sha256': sha256_file(args.objectives),
+        'git_commit': _commit,
+    }
+
     start_step = trainer.load_checkpoint(args.resume) if args.resume else 0
 
     def _fmt(v):
@@ -142,14 +158,32 @@ def main():
 
     # train (with checkpoint cadence + wall cap + resume — Pi blocker 5)
     print(f'\n--- Fine-tuning ({rl_cfg.optimization.steps} steps, from step {start_step}) ---')
+    from chemiker.rl.reinforce import DEFAULT_STOP_CRITERIA
     trainer.train(
         checkpoint_path=str(ckpt_path),
         save_every=(args.checkpoint_every or None),
         max_wall_seconds=(args.max_wall_seconds or None),
         start_step=start_step,
+        stop_criteria=DEFAULT_STOP_CRITERIA,     # Pi blocker E: predeclared runtime stop triggers
     )
+    if trainer.stop_reason:
+        print(f'\n  Stop trigger fired: {trainer.stop_reason}')
 
-    # after
+    # persist provenance regardless of completion (Pi blocker B): full generated-sample set +
+    # per-endpoint diagnostic trajectory — not just 15 terminal examples.
+    import json as _json
+    out.with_suffix('.samples.txt').write_text('\n'.join(trainer._recent_samples) + '\n')
+    out.with_suffix('.endpoint_history.json').write_text(
+        _json.dumps(trainer._endpoint_history, indent=2, default=str))
+
+    # Distinct completion semantics (Pi blocker B/E): an INCOMPLETE run (signal/wall/stop-trigger)
+    # is NOT promoted — the .ckpt.pt holds the state; resume via the resume launcher. Exit 75
+    # (EX_TEMPFAIL) so automation resumes rather than treating the run as finished.
+    if not getattr(trainer, 'last_complete', False):
+        print('\n=== RUN INCOMPLETE — output NOT promoted; resume from the .ckpt.pt ===')
+        raise SystemExit(75)
+
+    # after (COMPLETE only)
     print('\n--- After fine-tuning ---')
     after = trainer.evaluate(args.eval_samples)
     for k, v in after.items():
@@ -160,7 +194,8 @@ def main():
 
     agent.save(str(out))
     tok.vocabulary.save(out.with_suffix('.vocab.json'))
-    print(f'\n  Saved fine-tuned model -> {out}')
+    out.with_suffix('.COMPLETE').write_text(f'step={trainer.history[-1]["step"] if trainer.history else 0}\n')
+    print(f'\n  Saved fine-tuned model -> {out}  (COMPLETE)')
 
     # show some samples
     gen = trainer.agent.generate(num_samples=15, generation_config=trainer._gen_config())

@@ -83,3 +83,105 @@ def test_load_checkpoint_rejects_foreign_file(tmp_path):
     torch.save({'format': 'something-else'}, str(bad))
     with pytest.raises(ValueError):
         _trainer().load_checkpoint(str(bad))
+
+
+# --------------------------------------------------------------- blocker B durability
+def test_complete_run_marks_checkpoint_complete(tmp_path):
+    ck = tmp_path / 'rl.ckpt.pt'
+    t = _trainer(steps=3)
+    t.train(steps=3, checkpoint_path=str(ck), save_every=10)
+    assert t.last_complete is True
+    blob = torch.load(str(ck), map_location='cpu', weights_only=False)
+    assert blob['complete'] is True and blob['step'] == 3
+    assert isinstance(blob['samples'], list)            # generated-samples slot persisted
+    assert len(blob['endpoint_history']) >= 1           # endpoint trajectory persisted
+    # persistence round-trips: seed a sample, re-save, reload.
+    t._recent_samples = ['c1ccccc1']
+    t.save_checkpoint(str(ck), 3, complete=True)
+    reload = _trainer(steps=3)
+    reload.load_checkpoint(str(ck))
+    assert reload._recent_samples == ['c1ccccc1']
+    assert len(reload._endpoint_history) >= 1
+
+
+def test_wall_stop_marks_incomplete(tmp_path):
+    ck = tmp_path / 'rl.ckpt.pt'
+    t = _trainer(steps=100)
+    t.train(steps=100, checkpoint_path=str(ck), save_every=1000, max_wall_seconds=1e-6)
+    assert t.last_complete is False
+    blob = torch.load(str(ck), map_location='cpu', weights_only=False)
+    assert blob['complete'] is False
+
+
+def test_sigterm_checkpoints_incomplete_and_resumes(tmp_path):
+    import os
+    import signal as _sig
+    ck = tmp_path / 'rl.ckpt.pt'
+    t = _trainer(steps=100)
+    real = t.reward_fn
+
+    class _Killer:                                       # fire SIGTERM to self on the 2nd batch
+        n = 0
+        def __call__(self, smis):
+            _Killer.n += 1
+            if _Killer.n == 2:
+                os.kill(os.getpid(), _sig.SIGTERM)
+            return real(smis)
+        def evaluate(self, s):
+            return real.evaluate(s)
+    t.reward_fn = _Killer()
+    hist = t.train(steps=100, checkpoint_path=str(ck), save_every=1000)
+    assert t.last_complete is False                      # signal -> INCOMPLETE
+    assert 1 <= len(hist) <= 4
+    blob = torch.load(str(ck), map_location='cpu', weights_only=False)
+    assert blob['complete'] is False
+    # and the INCOMPLETE checkpoint is resumable
+    b2 = _trainer(steps=100)
+    assert b2.load_checkpoint(str(ck)) == blob['step']
+
+
+def test_prev_generation_fallback_on_corrupt_primary(tmp_path):
+    ck = tmp_path / 'rl.ckpt.pt'
+    t = _trainer()
+    t.save_checkpoint(str(ck), 1, complete=False)        # gen 1
+    t.save_checkpoint(str(ck), 2, complete=False)        # gen 2 -> ck.prev = gen 1
+    assert (tmp_path / 'rl.ckpt.pt.prev').exists()
+    ck.write_bytes(b'not a torch file')                  # corrupt the primary
+    b = _trainer()
+    step = b.load_checkpoint(str(ck))                    # falls back to .prev
+    assert step == 1
+
+
+def test_resume_refuses_unrelated_identity(tmp_path):
+    ck = tmp_path / 'rl.ckpt.pt'
+    a = _trainer()
+    a.run_identity = {'base_sha256': 'AAA', 'objectives_sha256': 'X'}
+    a.save_checkpoint(str(ck), 1, complete=False)
+    b = _trainer()
+    b.run_identity = {'base_sha256': 'BBB', 'objectives_sha256': 'X'}   # different base
+    with pytest.raises(ValueError):
+        b.load_checkpoint(str(ck))
+    c = _trainer()
+    c.run_identity = {'base_sha256': 'AAA', 'objectives_sha256': 'X'}   # matches
+    assert c.load_checkpoint(str(ck)) == 1
+
+
+# --------------------------------------------------------------- blocker E stop criteria
+def test_validity_collapse_triggers_incomplete_stop(tmp_path):
+    from chemiker.rl.reinforce import DEFAULT_STOP_CRITERIA
+    ck = tmp_path / 'rl.ckpt.pt'
+    t = _trainer(steps=50)
+    # the random tiny agent produces almost no valid SMILES -> validity < 0.05 after grace;
+    # with criteria ARMED this stops the run INCOMPLETE (output not promoted).
+    crit = dict(DEFAULT_STOP_CRITERIA, grace_steps=1)
+    t.train(steps=50, checkpoint_path=str(ck), save_every=1000, stop_criteria=crit)
+    assert t.last_complete is False
+    assert t.stop_reason and ('collapse' in t.stop_reason or 'non-finite' in t.stop_reason)
+    blob = torch.load(str(ck), map_location='cpu', weights_only=False)
+    assert blob['complete'] is False
+
+
+def test_criteria_off_by_default_does_not_trigger():
+    t = _trainer(steps=8)
+    t.train(steps=8)                          # no stop_criteria -> library default OFF
+    assert t.last_complete is True and t.stop_reason is None
