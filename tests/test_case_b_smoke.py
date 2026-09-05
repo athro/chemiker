@@ -90,6 +90,29 @@ def test_abstain_off_everywhere(tmp_path):
     assert all(o.abstain_on_fail is False for o in cfg.objectives)
 
 
+def test_chunked_generate_exact_n_and_chunking():
+    # a fake model proves the report generation is CHUNKED (32) and yields EXACTLY N (patch-v2 item 1)
+    from scripts.case_b_heldout_eval import _chunked_generate, CHUNK
+
+    class _Out:
+        def __init__(self, seqs):
+            self.sequences = seqs
+
+    class _FakeModel:
+        def __init__(self):
+            self.calls = []
+
+        def generate(self, num_samples, generation_config=None):
+            self.calls.append(num_samples)
+            return _Out(['C' * ((i % 5) + 1) for i in range(num_samples)])
+
+    fm = _FakeModel()
+    out = _chunked_generate(fm, 70, max_len=40)
+    assert len(out) == 70                      # EXACT N
+    assert fm.calls == [CHUNK, CHUNK, 70 - 2 * CHUNK]   # 32 + 32 + 6, deterministic chunks
+    assert all(k <= CHUNK for k in fm.calls)   # never one 2000-wide batch
+
+
 def test_heldout_scorer_pure(tmp_path):
     # pure held-out scorer (no model/GPU): exact-copy + validity + homing
     from scripts.case_b_heldout_eval import _score, _heldout_fps_keys

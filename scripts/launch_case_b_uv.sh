@@ -47,6 +47,7 @@ LR=0.0001
 CKPT_EVERY=25
 MAX_WALL=14400
 CONTAIN_TIMEOUT=16200
+REPORT_TIMEOUT=3600       # hard outer cap on the post-completion held-out report (patch-v2 item 1)
 
 # --- PREDECLARED publication floors (blocker 2) ---
 MIN_VALIDITY=0.90
@@ -68,8 +69,8 @@ REINFORCE_SHA=02b386ebf718d64d042c33aae48a06e4b22c27c17f152dbe01032d8cd18f8f19
 CONFIG_PY_SHA=249d25c9347b08c923567a7ab306cf30277985608f7c1dc54378c258ba70f571
 BUILDERS_SHA=afc389220925ad9ddf7db08e533480157ffaaa72aae060aa02d4be3038ddd62d
 TOKENIZER_SHA=1d4f8689e20c7edef28c01cf516dd6ad61cc5f1ecb5c84d27e2551517e1884a2
-CONTAIN_SHA=163d59f90d451cf9cd048daed72262c11e87b893612d2fdeceb049e3f6969abf
-EVAL_SHA=ab863a263966706da666212a33a8076fc9d419f597a050637eb0de523792b364
+CONTAIN_SHA=046062a2534b5a1d5ace951cb4f69db2bed1a822b51dee6f68d08d6557795196
+EVAL_SHA=e1aec92a248d39ff7aa9a08d9f9c73f53461dd7037e24595bb8b6cc02917efb6
 JAQPOT_2081_SHA=060fc935fb44b408615ae82549a1348fbb59ee0531f680926fa2a810b85236dd
 JAQPOT_2082_SHA=5b5e3c746a1b500cbad6e437d1b3080413ed7030e6d0468f57b73dbb04226629
 
@@ -138,10 +139,10 @@ cat > "$ATTEMPT"/launch_manifest.json <<JSON
  "checkpoint_every":$CKPT_EVERY,"max_wall":$MAX_WALL,"contain_timeout":$CONTAIN_TIMEOUT,
  "stop_criteria":{"min_validity":$MIN_VALIDITY,"min_unique":$MIN_UNIQUE,"min_coverage":$MIN_COVERAGE},
  "sha256":{"base":"$BASE_SHA","vocab":"$VOCAB_SHA","uv_reference":"$REF_SHA","heldout":"$HELDOUT_SHA",
-   "heldout_manifest":"$HELDOUT_MANIFEST_SHA","objectives":"$OBJ_SHA","finetune_rl":"$FINETUNE_SHA",
-   "reward":"$REWARD_SHA","reinforce":"$REINFORCE_SHA","config_py":"$CONFIG_PY_SHA",
-   "builders":"$BUILDERS_SHA","tokenizer":"$TOKENIZER_SHA","launch_contain":"$CONTAIN_SHA",
-   "jaqpot_2081":"$JAQPOT_2081_SHA","jaqpot_2082":"$JAQPOT_2082_SHA"}}
+   "heldout_manifest":"$HELDOUT_MANIFEST_SHA","evaluator":"$EVAL_SHA","objectives":"$OBJ_SHA",
+   "finetune_rl":"$FINETUNE_SHA","reward":"$REWARD_SHA","reinforce":"$REINFORCE_SHA",
+   "config_py":"$CONFIG_PY_SHA","builders":"$BUILDERS_SHA","tokenizer":"$TOKENIZER_SHA",
+   "launch_contain":"$CONTAIN_SHA","jaqpot_2081":"$JAQPOT_2081_SHA","jaqpot_2082":"$JAQPOT_2082_SHA"}}
 JSON
 cp "$ATTEMPT"/launch_manifest.json "$RUNDIR"/launch_manifest.json
 
@@ -168,11 +169,19 @@ RC=$?
 # prefix (REPORTING ONLY — fresh fixed-N/seed generation, not the RL dataplane). A report failure
 # does NOT un-publish the already-validated model.
 if [ "$RC" -eq 0 ] && [ -e "$PUBLISH_BASE".PUBLISHED.json ]; then
-  "$PY" scripts/case_b_heldout_eval.py \
+  timeout "$REPORT_TIMEOUT" "$PY" scripts/case_b_heldout_eval.py \
     --final "$PUBLISH_BASE" --final-vocab "$PUBLISH_BASE".vocab.json \
-    --base "$BASE" --base-vocab "$VOCAB" \
+    --base "$BASE" --base-vocab "$VOCAB" --device cuda \
     --heldout "$HELDOUT" --training-ref "$REF" \
-    --out "$PUBLISH_BASE".heldout_eval.json --samples-dir "$PUBLISH_DIR" \
-    || echo "WARN: held-out eval report failed (model already published)" >&2
+    --out "$PUBLISH_BASE".heldout_eval.json --samples-dir "$PUBLISH_DIR"
+  REPRC=$?
+  if [ "$REPRC" -ne 0 ]; then
+    # the MODEL is published + validated; the REPORT is incomplete. Distinct exit (NOT WARN+exit 0)
+    # so downstream can't read this as fully complete.
+    echo "REPORT-INCOMPLETE: held-out eval rc=$REPRC (model IS published; report not persisted)" >&2
+    printf '{"status":"REPORT_INCOMPLETE","report_rc":%s}\n' "$REPRC" \
+      >| "$PUBLISH_BASE".heldout_eval.INCOMPLETE.json 2>/dev/null || true
+    exit 70
+  fi
 fi
 exit "$RC"

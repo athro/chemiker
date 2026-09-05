@@ -24,6 +24,7 @@ Usage (wired into the launchers post-completion):
 import argparse
 import hashlib
 import json
+import os
 import random
 from pathlib import Path
 
@@ -38,6 +39,7 @@ RDLogger.DisableLog('rdApp.*')
 # ---- FROZEN evaluation protocol (pinned; recorded in every report) ----
 FROZEN_N = 2000
 FROZEN_SEED = 20260906
+CHUNK = 32                                                   # deterministic generation chunk (bounded memory)
 FROZEN_GEN = {'temperature': 1.0, 'top_k': 0, 'top_p': 1.0}   # max_length from the model
 
 
@@ -47,6 +49,29 @@ def _sha256(path: Path) -> str:
         for c in iter(lambda: fh.read(1 << 20), b''):
             h.update(c)
     return h.hexdigest()
+
+
+def _atomic_write_text(path, text):
+    tmp = str(path) + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, str(path))
+
+
+def _chunked_generate(model, n, max_len):
+    """Generate EXACTLY n SMILES in deterministic CHUNK-sized batches (bounded memory), preserving
+    ONE continuous RNG stream (the caller seeds once, before this loop). Pure w.r.t. the model
+    object -> fake-model-testable."""
+    from chemiker.config import GenerationConfig
+    smiles = []
+    while len(smiles) < n:
+        k = min(CHUNK, n - len(smiles))
+        gc = GenerationConfig(num_samples=k, max_length=max_len, **FROZEN_GEN)
+        out = model.generate(num_samples=k, generation_config=gc)
+        smiles.extend(list(out.sequences)[:k])
+    return smiles[:n]
 
 
 def _read_smiles(path: Path):
@@ -105,43 +130,47 @@ def _heldout_fps_keys(path):
     return fps, keys
 
 
-def _generate(model_path, vocab_path, n, seed, samples_out: Path):
-    """Fixed-seed/fixed-N generation from a checkpoint using the FROZEN protocol; persists the
-    canonical SMILES sample and returns (smiles_list, sample_sha256, max_length_used)."""
+def _generate(model_path, vocab_path, n, seed, samples_out: Path, device):
+    """Fixed-seed/fixed-N chunked generation from a checkpoint pinned to `device`; persists the
+    canonical SMILES sample ATOMICALLY. Returns (smiles_list, sample_sha256, max_len, gen_meta)."""
     import torch
-    from chemiker.config import GenerationConfig
     from chemiker.tokenizers import get_tokenizer
     from chemiker.tokenizers.base import Vocabulary
     from chemiker.models.transformer import TransformerGenerator
     tok = get_tokenizer('smiles', canonical=True, isomeric=True)
     tok.vocabulary = Vocabulary.load(str(vocab_path))
+    dev = torch.device(device)
     model = TransformerGenerator.load(str(model_path), tok)
+    model.to(dev)                                            # pin to the requested device
     max_len = getattr(model, 'max_seq_length', None) or getattr(
         getattr(model, 'config', None), 'max_seq_length', 192)
+    # ONE fixed RNG stream for the WHOLE chunked generation (seed once, then chunk)
     random.seed(seed)
     np.random.seed(seed & 0xFFFFFFFF)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
-    gc = GenerationConfig(num_samples=n, max_length=max_len, **FROZEN_GEN)
-    out = model.generate(num_samples=n, generation_config=gc)
-    smiles = list(out.sequences)
-    with open(samples_out, 'w') as f:
-        for s in smiles:
-            m = Chem.MolFromSmiles(s) if s else None
-            f.write((Chem.MolToSmiles(m) if m is not None else s) + '\n')
-    return smiles, _sha256(samples_out), max_len
+    smiles = _chunked_generate(model, n, max_len)
+    canon = []
+    for s in smiles:
+        m = Chem.MolFromSmiles(s) if s else None
+        canon.append(Chem.MolToSmiles(m) if m is not None else (s or ''))
+    _atomic_write_text(samples_out, '\n'.join(canon) + '\n')
+    meta = {'device': str(dev), 'chunk': CHUNK, 'n_requested': n, 'n_generated': len(smiles)}
+    return smiles, _sha256(samples_out), max_len, meta
 
 
 def evaluate_models(final, final_vocab, base, base_vocab, heldout, training_ref,
-                    contrasts, out_json: Path, samples_dir: Path) -> dict:
+                    contrasts, out_json: Path, samples_dir: Path, device='cuda') -> dict:
     samples_dir.mkdir(parents=True, exist_ok=True)
     held_fps, held_keys = _heldout_fps_keys(heldout)
 
     final_smi_path = samples_dir / (Path(out_json).stem + '.final_sample.smi')
     base_smi_path = samples_dir / (Path(out_json).stem + '.base_sample.smi')
-    final_smiles, final_sample_sha, max_len = _generate(final, final_vocab, FROZEN_N, FROZEN_SEED, final_smi_path)
-    base_smiles, base_sample_sha, _ = _generate(base, base_vocab, FROZEN_N, FROZEN_SEED, base_smi_path)
+    final_smiles, final_sample_sha, max_len, final_meta = _generate(
+        final, final_vocab, FROZEN_N, FROZEN_SEED, final_smi_path, device)
+    base_smiles, base_sample_sha, _, base_meta = _generate(
+        base, base_vocab, FROZEN_N, FROZEN_SEED, base_smi_path, device)
 
     final_m = _score(final_smiles, held_fps, held_keys)
     base_m = _score(base_smiles, held_fps, held_keys)
@@ -158,8 +187,10 @@ def evaluate_models(final, final_vocab, base, base_vocab, heldout, training_ref,
 
     report = {
         'report_kind': 'held-out FINAL-vs-BASE homing (REPORTING ONLY — not a reward/efficacy claim)',
-        'frozen_protocol': {'n': FROZEN_N, 'seed': FROZEN_SEED, 'generation': FROZEN_GEN,
-                            'max_length_used': max_len},
+        'frozen_protocol': {'n': FROZEN_N, 'seed': FROZEN_SEED, 'chunk': CHUNK,
+                            'generation': FROZEN_GEN, 'max_length_used': max_len,
+                            'device': device},
+        'generation_meta': {'final': final_meta, 'base': base_meta},
         'sha256': {
             'final_model': _sha256(Path(final)), 'final_vocab': _sha256(Path(final_vocab)),
             'base_model': _sha256(Path(base)), 'base_vocab': _sha256(Path(base_vocab)),
@@ -171,7 +202,7 @@ def evaluate_models(final, final_vocab, base, base_vocab, heldout, training_ref,
         'final': final_m, 'base': base_m, 'delta_final_minus_base': delta,
         'contrast_only': contrast_out,
     }
-    Path(out_json).write_text(json.dumps(report, indent=2))
+    _atomic_write_text(out_json, json.dumps(report, indent=2))
     return report
 
 
@@ -182,11 +213,13 @@ def main():
     p.add_argument('--heldout', required=True); p.add_argument('--training-ref', default=None)
     p.add_argument('--contrast', action='append', default=[], help='label=path (contrast-only)')
     p.add_argument('--out', required=True); p.add_argument('--samples-dir', default=None)
+    p.add_argument('--device', default='cuda')
     args = p.parse_args()
     contrasts = dict(c.split('=', 1) for c in args.contrast)
     samples_dir = Path(args.samples_dir) if args.samples_dir else Path(args.out).parent
     rep = evaluate_models(args.final, args.final_vocab, args.base, args.base_vocab,
-                          args.heldout, args.training_ref, contrasts, Path(args.out), samples_dir)
+                          args.heldout, args.training_ref, contrasts, Path(args.out), samples_dir,
+                          device=args.device)
     print(json.dumps({'final': rep['final'], 'base': rep['base'],
                       'delta': rep['delta_final_minus_base']}, indent=2))
 

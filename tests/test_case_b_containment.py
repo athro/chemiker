@@ -154,6 +154,34 @@ def test_mid_publication_io_failure_rolls_back_and_quarantines(tmp_path, monkeyp
     assert (loc / 'PUBLISH_ERROR.json').exists()
 
 
+def test_marker_write_failure_rolls_back(tmp_path, monkeypatch):
+    # inject a failure when writing the PUBLISHED.json marker; the whole publish must roll back
+    # (moved artifacts + copied manifest + partial marker) and quarantine — NO canonical prefix left.
+    import chemiker.rl.launch_contain as lc
+    real_write = lc._atomic_write_json
+
+    def flaky_write(path, obj):
+        if str(path).endswith('.PUBLISHED.json'):
+            raise OSError('injected marker write failure')
+        return real_write(path, obj)
+    monkeypatch.setattr(lc, '_atomic_write_json', flaky_write)
+
+    attempt = tmp_path / 'attempt'
+    pub = tmp_path / 'pub' / NAME
+    code = (f'import pathlib; d=pathlib.Path({str(attempt)!r}); d.mkdir(parents=True,exist_ok=True);'
+            f'(d/{NAME!r}).write_text("w");'
+            f'(d/"launch_manifest.json").write_text(\'{{"case":"B"}}\')')
+    outcome, loc = run_contained(
+        _cmd(code), attempt, pub, timeout_seconds=30.0,
+        validators=[_ok_validator()], quarantine_root=tmp_path / 'quar')
+    assert outcome == 'quarantined:publish-io'
+    # NO canonical published prefix remains: no model, no manifest copy, no marker
+    assert not pub.exists()
+    assert not (pub.parent / (NAME + '.launch_manifest.json')).exists()
+    assert not list(tmp_path.glob('**/*.PUBLISHED.json'))
+    assert not list((pub.parent).glob(NAME + '*')) if pub.parent.exists() else True
+
+
 def test_no_retry_single_invocation(tmp_path):
     # the child records how many times it ran; containment must invoke it exactly once
     counter = tmp_path / 'runs.txt'

@@ -142,6 +142,7 @@ def _publish(attempt_dir: Path, publish_base: Path, validator_report: dict) -> N
     for t in targets:                              # no-clobber ALL targets BEFORE touching anything
         if t.exists():
             raise FileExistsError(f'publish target already exists (no-clobber): {t}')
+    marker = publish_dir / (name + '.PUBLISHED.json')
     moved, copied = [], []
     try:
         for p in produced:
@@ -156,7 +157,20 @@ def _publish(attempt_dir: Path, publish_base: Path, validator_report: dict) -> N
             copied.append(dest_lm)
             if sha256_file(str(dest_lm)) != lm_sha:
                 raise OSError('published launch-manifest hash mismatch after copy')
+        # PUBLISHED marker written LAST — INSIDE the try so a marker write/fsync/replace failure
+        # ALSO rolls everything back (Pi launch-patch-v2 item 2): no canonical prefix may remain.
+        _atomic_write_json(marker,
+                           {'status': 'PUBLISHED', 'model': name,
+                            'validated': validator_report,
+                            'published_files': [p.name for p in produced],
+                            'launch_manifest': published_lm_name,
+                            'launch_manifest_sha256': lm_sha})
     except Exception as e:
+        for stray in (marker, Path(str(marker) + '.tmp')):   # remove any partial marker
+            try:
+                stray.unlink()
+            except Exception:
+                pass
         for c in copied:                           # ROLLBACK — fail closed
             try:
                 c.unlink()
@@ -169,13 +183,6 @@ def _publish(attempt_dir: Path, publish_base: Path, validator_report: dict) -> N
                 pass
         raise PublishError(f'mid-publication failure, rolled back {len(moved)} moved + '
                            f'{len(copied)} copied: {e}')
-    # PUBLISHED marker written LAST (atomic) — the publication signal.
-    _atomic_write_json(publish_dir / (name + '.PUBLISHED.json'),
-                       {'status': 'PUBLISHED', 'model': name,
-                        'validated': validator_report,
-                        'published_files': [p.name for p in produced],
-                        'launch_manifest': published_lm_name,
-                        'launch_manifest_sha256': lm_sha})
 
 
 def run_contained(cmd: Sequence[str], attempt_dir: Path, publish_base: Path,
