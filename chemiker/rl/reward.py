@@ -69,6 +69,8 @@ class RewardBreakdown:
     constraints_ok: bool
     desirabilities: Dict[str, float] = field(default_factory=dict)
     raw: Dict[str, float] = field(default_factory=dict)
+    ad_factors: Dict[str, float] = field(default_factory=dict)   # applicability-domain multipliers
+    abstained: List[str] = field(default_factory=list)           # ACTIVE objectives that abstained
 
 
 class RewardFunction:
@@ -138,56 +140,13 @@ class RewardFunction:
         return True
 
     # ---- scoring ----
-    def score_one(self, smiles: str) -> RewardBreakdown:
-        mol = Chem.MolFromSmiles(smiles) if smiles else None
-        if mol is None:
-            return RewardBreakdown(reward=self.cfg.invalid_reward, valid=False,
-                                   constraints_ok=False)
-        if not self._constraints_ok(smiles, mol):
-            return RewardBreakdown(reward=self.cfg.invalid_reward, valid=True,
-                                   constraints_ok=False)
-
-        des, raw = {}, {}
-        num, den = 0.0, 0.0
-        for obj in self.cfg.objectives:
-            v = self._value(obj, smiles, mol)
-            d = _desirability(obj, v) if v is not None else None
-            des[obj.name] = 0.0 if d is None else d      # emitted for ALL (incl report_only)
-            if v is not None:
-                raw[obj.name] = v
-            if obj.report_only:
-                continue                                  # §5.1d: excluded from the reward
-            if v is None or d is None:
-                continue                                  # §5.1b: oracle abstained -> drop term
-            num += obj.weight * d
-            den += obj.weight
-        # Per-molecule denominator = active, non-abstained weight; never fabricate 1.0.
-        reward = (num / den) if den > 0 else self.cfg.invalid_reward
-        return RewardBreakdown(reward=float(reward), valid=True, constraints_ok=True,
-                               desirabilities=des, raw=raw)
-
-    def score_batch(self, smiles_list: List[str]) -> np.ndarray:
-        """
-        Reward for a batch, batching each objective's oracle call (one Jaqpot
-        request for the whole batch instead of one per molecule). This is the
-        default path used during RL.
-        """
-        n = len(smiles_list)
-        if n == 0:
-            return np.zeros(0, dtype=np.float32)
-        self._require_active_weight()             # §5.1d fail-fast (training/scoring path)
-
-        mols = [Chem.MolFromSmiles(s) if s else None for s in smiles_list]
-        ok = [m is not None and self._constraints_ok(s, m)
-              for s, m in zip(smiles_list, mols)]
-        valid_idx = [i for i, o in enumerate(ok) if o]
-        valid_smiles = [smiles_list[i] for i in valid_idx]
-
-        # Compute every ACTIVE objective over the valid molecules in one batched call
-        # (report_only terms don't affect the reward, so they're skipped here — §5.1d).
+    def _batch_obj_values(self, objs, valid_idx, valid_smiles, mols):
+        """Batched (value, ad_factor) lists per objective over the constraint-OK molecules.
+        Single source of truth for oracle dispatch so score_one/score_batch/evaluate all get
+        IDENTICAL values AND applicability-domain treatment (Pi blocker 1)."""
         obj_values: Dict[int, List] = {}
         obj_ad_factor: Dict[int, List] = {}
-        for obj in self._active:
+        for obj in objs:
             ad_mode = obj.ad_mode() if obj.source == 'jaqpot' else 'off'
             factors = [1.0] * len(valid_idx)
             if obj.source == 'jaqpot':
@@ -227,20 +186,65 @@ class RewardFunction:
                 raise KeyError(f"No oracle for source '{obj.source}'")
             obj_values[id(obj)] = vals
             obj_ad_factor[id(obj)] = factors
+        return obj_values, obj_ad_factor
 
-        rewards = np.full(n, self.cfg.invalid_reward, dtype=np.float32)
-        for j, i in enumerate(valid_idx):
-            num, den = 0.0, 0.0
-            for obj in self._active:
+    def _breakdowns(self, smiles_list: List[str]) -> List[RewardBreakdown]:
+        """The ONE scoring path (Pi blocker 1). Reward = sum over ACTIVE, non-abstained terms of
+        w*desirability*ad_factor, divided by the FIXED active-objective weight (Pi blocker 3:
+        an abstained term contributes 0 to the numerator but its weight STAYS in the
+        denominator, so triggering abstention can never RAISE the reward — while a single
+        failing oracle still does not collapse the other objectives, §5.1b). report_only terms
+        are computed + emitted but excluded from BOTH numerator and denominator (§5.1d)."""
+        n = len(smiles_list)
+        mols = [Chem.MolFromSmiles(s) if s else None for s in smiles_list]
+        ok = [m is not None and self._constraints_ok(s, m)
+              for s, m in zip(smiles_list, mols)]
+        valid_idx = [i for i, o in enumerate(ok) if o]
+        valid_smiles = [smiles_list[i] for i in valid_idx]
+        # compute ALL objectives (active + report_only) so evaluate() can emit every term.
+        obj_values, obj_ad = self._batch_obj_values(
+            self.cfg.objectives, valid_idx, valid_smiles, mols)
+
+        out: List[RewardBreakdown] = []
+        pos = {i: j for j, i in enumerate(valid_idx)}
+        for i in range(n):
+            if not ok[i]:
+                out.append(RewardBreakdown(reward=self.cfg.invalid_reward,
+                                           valid=mols[i] is not None, constraints_ok=False))
+                continue
+            j = pos[i]
+            des, raw, adf, abst = {}, {}, {}, []
+            num = 0.0
+            for obj in self.cfg.objectives:
                 v = obj_values[id(obj)][j]
-                if v is None:
-                    continue                              # §5.1b: oracle abstained -> drop term
-                d = _desirability(obj, v)
-                num += obj.weight * d * obj_ad_factor[id(obj)][j]
-                den += obj.weight
-            # Per-molecule active, non-abstained denominator (matches score_one).
-            rewards[i] = (num / den) if den > 0 else self.cfg.invalid_reward
-        return rewards
+                ad = obj_ad[id(obj)][j]
+                if v is not None:
+                    d = _desirability(obj, v)
+                    des[obj.name] = d
+                    raw[obj.name] = v
+                    if obj.source == 'jaqpot' and obj.ad_mode() != 'off':
+                        adf[obj.name] = ad
+                    if not obj.report_only:
+                        num += obj.weight * d * ad
+                elif not obj.report_only:
+                    abst.append(obj.name)                    # ACTIVE term abstained
+            reward = (num / self._active_weight) if self._active_weight > 0 \
+                else self.cfg.invalid_reward
+            out.append(RewardBreakdown(reward=float(reward), valid=True, constraints_ok=True,
+                                       desirabilities=des, raw=raw, ad_factors=adf,
+                                       abstained=abst))
+        return out
+
+    def score_one(self, smiles: str) -> RewardBreakdown:
+        # tolerant path (used by evaluate): zero active weight -> invalid_reward, never crashes.
+        return self._breakdowns([smiles])[0]
+
+    def score_batch(self, smiles_list: List[str]) -> np.ndarray:
+        """Reward for a batch (the RL training path). Batches each objective's oracle call."""
+        if not smiles_list:
+            return np.zeros(0, dtype=np.float32)
+        self._require_active_weight()             # §5.1d fail-fast (training/scoring path)
+        return np.array([b.reward for b in self._breakdowns(smiles_list)], dtype=np.float32)
 
     @staticmethod
     def _ad_factor(obj, ad_mode: str, ad: dict) -> float:
@@ -257,10 +261,15 @@ class RewardFunction:
         return self.score_batch(smiles_list)
 
     def evaluate(self, smiles_list: List[str]) -> Dict[str, float]:
-        """Aggregate diagnostics over a batch (mean reward, validity, per-objective means)."""
-        breakdowns = [self.score_one(s) for s in smiles_list]
+        """Aggregate diagnostics over a batch (one shared scoring path with score_*): mean reward,
+        validity, per-objective desirability/raw/ad means, and per-term ABSTENTION rate (Pi
+        blocker 3 observability — so a rise in a term's abstention rate is visible, e.g. if the
+        optimiser learns to farm abstention)."""
+        breakdowns = self._breakdowns(list(smiles_list))
         n = max(len(breakdowns), 1)
-        # §5.1d: diagnostics are ALLOWED with zero active objectives; report mean_reward=None
+        ok = [b for b in breakdowns if b.constraints_ok]
+        n_ok = max(len(ok), 1)
+        # §5.1d: diagnostics ALLOWED with zero active objectives; report mean_reward=None
         # rather than a fabricated number.
         mean_reward = (float(np.mean([b.reward for b in breakdowns]))
                        if self._active_weight > 0 and breakdowns else None)
@@ -271,9 +280,15 @@ class RewardFunction:
             'constraints_ok': sum(b.constraints_ok for b in breakdowns) / n,
         }
         for obj in self.cfg.objectives:
-            vals = [b.desirabilities.get(obj.name, 0.0) for b in breakdowns if b.constraints_ok]
-            raws = [b.raw.get(obj.name) for b in breakdowns if obj.name in b.raw]
+            vals = [b.desirabilities[obj.name] for b in ok if obj.name in b.desirabilities]
+            raws = [b.raw[obj.name] for b in ok if obj.name in b.raw]
+            ads = [b.ad_factors[obj.name] for b in ok if obj.name in b.ad_factors]
             out[f'des_{obj.name}'] = float(np.mean(vals)) if vals else 0.0
             if raws:
                 out[f'raw_{obj.name}'] = float(np.mean(raws))
+            if ads:
+                out[f'ad_{obj.name}'] = float(np.mean(ads))     # AD treatment is visible
+            if not obj.report_only:
+                # abstention rate among constraint-OK molecules (0 when no oracle abstained).
+                out[f'abstain_{obj.name}'] = sum(obj.name in b.abstained for b in ok) / n_ok
         return out

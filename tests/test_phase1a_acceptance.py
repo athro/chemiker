@@ -50,20 +50,34 @@ class _AbstainOracle(BaseOracle):
     def compute(self, name, smiles, mol=None): return None
 
 
-def test_oracle_abstention_drops_term_not_reward():
+def test_abstention_does_not_collapse_reward_but_cannot_be_farmed():
+    # qed (active, w1) + a term whose oracle ABSTAINS (returns None), also active w1.
     qed = ObjectiveSpec(name='qed', source='rdkit', goal='maximize', low=0, high=1, weight=1.0)
     absta = ObjectiveSpec(name='anything', source='faker', goal='maximize', low=0, high=1,
                           weight=1.0)
     oracles = {'rdkit': RDKitOracle(), 'faker': _AbstainOracle()}
     rf = RewardFunction(RLConfig(objectives=[qed, absta]), oracles=oracles)
     qed_only = _rf([qed]).score_one(ASPIRIN).reward
-    r = rf.score_one(ASPIRIN).reward
-    # abstained term is DROPPED from numerator AND denominator -> reward == the qed-only reward,
-    # NOT halved (the old None->0 penalisation would have given qed/2).
-    assert r == pytest.approx(qed_only)
-    assert r != pytest.approx(qed_only / 2)
-    # batch path agrees.
-    assert rf.score_batch([ASPIRIN])[0] == pytest.approx(qed_only)
+    b = rf.score_one(ASPIRIN)
+    # §5.1b: the failing oracle does NOT collapse the reward — qed still contributes (>0).
+    assert b.reward > 0.0
+    # anti-gaming (Pi blocker 3): the abstained term keeps its weight in the FIXED denominator,
+    # so abstention HALVES the reward here — it can never RAISE it toward the qed-only value.
+    assert b.reward == pytest.approx(qed_only / 2)
+    assert b.reward < qed_only
+    assert 'anything' in b.abstained                    # abstention is observable per molecule
+    assert rf.score_batch([ASPIRIN])[0] == pytest.approx(b.reward)   # one scoring path
+
+
+def test_abstention_rate_is_emitted_by_evaluate():
+    qed = ObjectiveSpec(name='qed', source='rdkit', goal='maximize', low=0, high=1, weight=1.0)
+    absta = ObjectiveSpec(name='anything', source='faker', goal='maximize', low=0, high=1,
+                          weight=1.0)
+    rf = RewardFunction(RLConfig(objectives=[qed, absta]),
+                        oracles={'rdkit': RDKitOracle(), 'faker': _AbstainOracle()})
+    out = rf.evaluate([ASPIRIN, 'CCO', 'c1ccccc1'])
+    assert out['abstain_anything'] == pytest.approx(1.0)   # abstains on every valid molecule
+    assert out['abstain_qed'] == pytest.approx(0.0)
 
 
 def test_ad_soft_downweights_never_silently_rewards():
