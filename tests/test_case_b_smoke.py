@@ -92,10 +92,12 @@ def test_abstain_off_everywhere(tmp_path):
 
 # ------------------------------------------------- checker (fabricated manifest)
 def _good_after():
-    return {'validity': 0.96, 'mean_reward': 0.42, 'n_active_objectives': 8,
-            'des_uv': 0.5, 'des_skin': 0.6, 'abstain_skin': 0.05,
-            'des_carcinogenicity': 0.6, 'abstain_carcinogenicity': 0.05,
-            'des_largest_conjugated_system': 0.3}
+    a = {'validity': 0.96, 'mean_reward': 0.42, 'n_active_objectives': 8,
+         'unique_frac': 0.6, 'int_diversity': 0.8,
+         'des_uv': 0.5, 'des_largest_conjugated_system': 0.3}
+    for ep in ('skin', 'carcinogenicity'):
+        a.update({f'des_{ep}': 0.6, f'raw_{ep}': 0.2, f'abstain_{ep}': 0.02, f'ad_{ep}': 0.9})
+    return a
 
 
 def _write_run(tmp_path, after):

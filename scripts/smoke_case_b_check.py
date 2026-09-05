@@ -31,10 +31,15 @@ def _finite(x):
 
 def check(model_path: str, objectives_yaml: str, manifest_out: str,
           min_validity: float = 0.9, *, expect_active: int = 8, rag_term: str = 'uv',
-          report_only=('largest_conjugated_system',)) -> int:
+          report_only=('largest_conjugated_system',),
+          require_endpoints=('skin', 'carcinogenicity'),
+          min_coverage: float = 0.95, min_unique: float = 0.20) -> int:
     """Generic all-soft matching-smoke assertion (Case B defaults: uv RAG + lcs report-only).
-    Case A passes rag_term='bee', report_only=()."""
+    Case A passes rag_term='bee', report_only=(). Enforces the SAME endpoint contract as the
+    launcher (Pi blocker 5): each required endpoint must emit finite des_/raw_/abstain_/ad_ with
+    coverage>=min_coverage, and the final eval must carry unique_frac>=min_unique."""
     report_only = list(report_only)
+    require_endpoints = list(require_endpoints)
     model = Path(model_path)
     comp = Path(str(model) + '.COMPLETE.json')
     ckpt = Path(str(model) + '.ckpt.pt')
@@ -76,6 +81,19 @@ def check(model_path: str, objectives_yaml: str, manifest_out: str,
            f"n_active_objectives={after.get('n_active_objectives')} (want {expect_active})")
     # RAG homing term fired
     record('rag_term_fired', f'des_{rag_term}' in after, f'des_{rag_term} in eval')
+    # ENDPOINT CONTRACT (blocker 5): finite des_/raw_/abstain_/ad_ + coverage for each endpoint
+    for ep in require_endpoints:
+        fields_ok = all(_finite(after.get(f'{pfx}{ep}')) for pfx in ('des_', 'raw_', 'abstain_', 'ad_'))
+        record(f'endpoint_{ep}_observable', fields_ok,
+               f'des/raw/abstain/ad_{ep} finite: {fields_ok}')
+        cov = (1.0 - after[f'abstain_{ep}']) if _finite(after.get(f'abstain_{ep}')) else None
+        record(f'endpoint_{ep}_coverage', cov is not None and cov >= min_coverage,
+               f'coverage={cov} (min {min_coverage})')
+    # uniqueness/diversity field present + above floor (fixed-N final eval)
+    record('unique_frac_present_and_ge', _finite(after.get('unique_frac'))
+           and after['unique_frac'] >= min_unique, f"unique_frac={after.get('unique_frac')} (min {min_unique})")
+    record('int_diversity_present', _finite(after.get('int_diversity')),
+           f"int_diversity={after.get('int_diversity')}")
     record('ckpt_or_model_written', ckpt.exists() or model.exists(),
            f'ckpt={ckpt.exists()} model={model.exists()}')
     return _emit(manifest_out, checks, model_path)
@@ -104,6 +122,9 @@ def main(argv=None):
                    help='report-only term name(s); repeat, or omit for the Case-B default')
     p.add_argument('--no-report-only', action='store_true',
                    help='config has no report-only diagnostic (e.g. Case A)')
+    p.add_argument('--require-endpoint', action='append', default=None)
+    p.add_argument('--min-coverage', type=float, default=0.95)
+    p.add_argument('--min-unique', type=float, default=0.20)
     args = p.parse_args(argv if argv is not None else sys.argv[1:])
     if args.no_report_only:
         report_only = []
@@ -111,9 +132,12 @@ def main(argv=None):
         report_only = args.report_only
     else:
         report_only = ['largest_conjugated_system']
+    endpoints = args.require_endpoint if args.require_endpoint is not None \
+        else ['skin', 'carcinogenicity']
     return check(args.model, args.objectives, args.manifest_out, min_validity=args.min_validity,
                  expect_active=args.expect_active, rag_term=args.rag_term,
-                 report_only=report_only)
+                 report_only=report_only, require_endpoints=endpoints,
+                 min_coverage=args.min_coverage, min_unique=args.min_unique)
 
 
 if __name__ == '__main__':

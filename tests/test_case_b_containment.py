@@ -125,6 +125,35 @@ def test_publish_is_no_clobber(tmp_path):
     assert not (pub.parent / (NAME + '.PUBLISHED.json')).exists()
 
 
+def test_mid_publication_io_failure_rolls_back_and_quarantines(tmp_path, monkeypatch):
+    # inject an I/O failure on the 2nd move (into the publish dir); the publish must roll back
+    # every moved file and quarantine — never leaving a partial in the canonical publish dir.
+    import chemiker.rl.launch_contain as lc
+    real_move = lc.shutil.move
+    calls = {'n': 0}
+
+    def flaky_move(src, dst):
+        calls['n'] += 1
+        if calls['n'] == 2:                    # 2nd move = 2nd published artifact
+            raise OSError('injected disk failure mid-publish')
+        return real_move(src, dst)
+    monkeypatch.setattr(lc.shutil, 'move', flaky_move)
+
+    attempt = tmp_path / 'attempt'
+    pub = tmp_path / 'pub' / NAME
+    # stub writes TWO artifacts so the 2nd move fails
+    code = (f'import pathlib; d=pathlib.Path({str(attempt)!r}); d.mkdir(parents=True,exist_ok=True);'
+            f'(d/{NAME!r}).write_text("w");'
+            f'(d/({NAME!r}+".vocab.json")).write_text("{{}}")')
+    outcome, loc = run_contained(
+        _cmd(code), attempt, pub, timeout_seconds=30.0,
+        validators=[_ok_validator()], quarantine_root=tmp_path / 'quar')
+    assert outcome == 'quarantined:publish-io'
+    assert not pub.parent.exists() or not any(pub.parent.iterdir())   # publish dir empty/absent
+    assert not list(tmp_path.glob('**/*.PUBLISHED.json'))
+    assert (loc / 'PUBLISH_ERROR.json').exists()
+
+
 def test_no_retry_single_invocation(tmp_path):
     # the child records how many times it ran; containment must invoke it exactly once
     counter = tmp_path / 'runs.txt'
@@ -149,52 +178,80 @@ def _write_complete(attempt: Path, *, after, model_bytes=b'stub', status='COMPLE
         (attempt / (NAME + '.endpoint_history.json')).write_text(json.dumps(endpoint_history))
 
 
+def _ep(name, des, raw, abstain, ad):
+    return {f'des_{name}': des, f'raw_{name}': raw, f'abstain_{name}': abstain, f'ad_{name}': ad}
+
+
+def _healthy_after():
+    after = {'validity': 0.97, 'unique_frac': 0.6, 'int_diversity': 0.8,
+             'des_largest_conjugated_system': 0.3}
+    after.update(_ep('skin', 0.4, 0.6, 0.02, 0.9))
+    after.update(_ep('carcinogenicity', 0.5, 0.5, 0.03, 0.88))
+    return after
+
+
 def test_endpoint_coverage_accepts_healthy(tmp_path):
     a = tmp_path / 'a'
-    _write_complete(a, after={'validity': 0.97, 'unique_frac': 0.6,
-                              'des_skin': 0.4, 'abstain_skin': 0.1,
-                              'des_carcinogenicity': 0.5, 'abstain_carcinogenicity': 0.05,
-                              'des_largest_conjugated_system': 0.3})
+    _write_complete(a, after=_healthy_after())
     err = validate_endpoint_coverage(
-        a, NAME, require_endpoints=['skin', 'carcinogenicity'], min_coverage=0.5,
-        min_validity=0.5, min_unique_frac=0.1,
+        a, NAME, require_endpoints=['skin', 'carcinogenicity'], min_coverage=0.95,
+        min_validity=0.90, min_unique_frac=0.20,
         require_report_only=['largest_conjugated_system'])
     assert err is None
 
 
 def test_endpoint_coverage_rejects_missing_endpoint(tmp_path):
     a = tmp_path / 'a'
-    # carcinogenicity endpoint absent from the final eval -> must reject (quarantine)
-    _write_complete(a, after={'validity': 0.97, 'unique_frac': 0.6, 'des_skin': 0.4,
-                              'des_largest_conjugated_system': 0.3})
+    after = {'validity': 0.97, 'unique_frac': 0.6, 'des_largest_conjugated_system': 0.3}
+    after.update(_ep('skin', 0.4, 0.6, 0.02, 0.9))       # carcinogenicity entirely absent
+    _write_complete(a, after=after)
     err = validate_endpoint_coverage(
-        a, NAME, require_endpoints=['skin', 'carcinogenicity'], min_coverage=0.5,
-        min_validity=0.5, min_unique_frac=0.1,
+        a, NAME, require_endpoints=['skin', 'carcinogenicity'], min_coverage=0.95,
+        min_validity=0.90, min_unique_frac=0.20,
         require_report_only=['largest_conjugated_system'])
     assert err and 'carcinogenicity' in err
 
 
+def test_endpoint_coverage_rejects_missing_raw_or_ad(tmp_path):
+    a = tmp_path / 'a'
+    after = _healthy_after()
+    del after['ad_skin']                                 # AD diagnostic missing -> fail-open guard
+    _write_complete(a, after=after)
+    err = validate_endpoint_coverage(
+        a, NAME, require_endpoints=['skin', 'carcinogenicity'], min_coverage=0.95,
+        min_validity=0.90, min_unique_frac=0.20, require_report_only=[])
+    assert err and 'ad_skin' in err
+
+
+def test_endpoint_coverage_rejects_missing_uniqueness(tmp_path):
+    a = tmp_path / 'a'
+    after = _healthy_after()
+    del after['unique_frac']                             # gate cannot fire -> reject
+    _write_complete(a, after=after)
+    err = validate_endpoint_coverage(
+        a, NAME, require_endpoints=['skin'], min_coverage=0.95, min_validity=0.90,
+        min_unique_frac=0.20, require_report_only=[])
+    assert err and 'unique_frac' in err
+
+
 def test_endpoint_coverage_rejects_low_validity(tmp_path):
     a = tmp_path / 'a'
-    _write_complete(a, after={'validity': 0.2, 'unique_frac': 0.6, 'des_skin': 0.4,
-                              'des_carcinogenicity': 0.5,
-                              'des_largest_conjugated_system': 0.3})
+    after = _healthy_after(); after['validity'] = 0.5
+    _write_complete(a, after=after)
     err = validate_endpoint_coverage(
-        a, NAME, require_endpoints=['skin', 'carcinogenicity'], min_coverage=0.5,
-        min_validity=0.5, min_unique_frac=0.1, require_report_only=[])
+        a, NAME, require_endpoints=['skin', 'carcinogenicity'], min_coverage=0.95,
+        min_validity=0.90, min_unique_frac=0.20, require_report_only=[])
     assert err and 'validity' in err
 
 
 def test_endpoint_coverage_rejects_low_coverage(tmp_path):
     a = tmp_path / 'a'
-    # skin abstained on 0.85 of molecules -> coverage 0.15 < 0.5 -> reject (quarantine)
-    _write_complete(a, after={'validity': 0.97, 'unique_frac': 0.6, 'des_skin': 0.4,
-                              'abstain_skin': 0.85, 'des_carcinogenicity': 0.5,
-                              'abstain_carcinogenicity': 0.05,
-                              'des_largest_conjugated_system': 0.3})
+    after = _healthy_after()
+    after['abstain_skin'] = 0.10                         # coverage 0.90 < 0.95 -> reject
+    _write_complete(a, after=after)
     err = validate_endpoint_coverage(
-        a, NAME, require_endpoints=['skin'], min_coverage=0.5, min_validity=0.5,
-        min_unique_frac=0.1, require_report_only=[])
+        a, NAME, require_endpoints=['skin'], min_coverage=0.95, min_validity=0.90,
+        min_unique_frac=0.20, require_report_only=[])
     assert err and 'coverage' in err
 
 

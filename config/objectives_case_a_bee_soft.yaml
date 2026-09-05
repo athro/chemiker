@@ -1,18 +1,19 @@
-# Case A (bee-safe agrochemicals) — Stage-3 RAG homing, PHASE-1a ALL-SOFT restatement.
+# Case A — CONTACT-ROUTE / ApisTox-band-0 strict bee-safe DEMONSTRATION (Stage-3 RAG homing).
 #
 # ⚠⚠ SAFETY-HOMING DEMONSTRATION ONLY — NOT a "bee-safe insecticide" result. There is NO
 # efficacy / bee-LD50 / selectivity term here: those are DESIGN-HELD (blueprint §8.4b, Pi
-# Gate-1 ruling 4). This config only homes generation toward the (improved, route-stratified)
-# bee-safe reference chemistry while inheriting the soft safety terms — exactly the Case-B
-# structure with a `bee` RAG term in place of `uv`. Any result must be labelled a
+# Gate-1 ruling 4). This config homes generation toward the strict low-toxicity contact-route
+# reference chemistry; the skin/carc/MW/ring/radical/qed/sa terms are INCLUDED MODEL-SCORE
+# OBJECTIVES FROM A STAGE-1 PRIOR (not demonstrated safety). Any result must be labelled a
 # safety-homing demonstration, never a bee-safety or efficacy claim.
 #
-# Reference: data/RAG/apistox/contact_safe.smi — the CONTACT-route safe cohort built by
-# scripts/build_case_a_cohort.py with salts/mixtures, inorganics/metals and <3-carbon rows
-# dropped (the raw ApisTox "safe" set includes SiO2, copper salts, etc.). Each molecule's EU
-# ternary band (band 1 = genuinely >100 ug/bee; band 0 = 1-100 ug/bee moderately toxic) is in
-# the sidecar contact_safe.meta.tsv; the strict band-1 subset (contact_safe_strict.smi) is the
-# scientifically-preferred target for the HELD Phase-1c design.
+# Reference (passed via --reference by the launcher/smoke): data/RAG/apistox/contact_strict_train.smi
+# — the CONTACT route, ApisTox "safe", ppdb_level==0 STRICT cohort (the 88), scaffold-split into a
+# TRAIN reference (70) + held-out (18) by scripts/build_case_a_cohort.py (salts/inorganics/<3C
+# dropped; split seed + held-out fraction frozen; train/held-out IDs+hashes persisted in
+# case_a_split_provenance.json). The oral route and the moderate/high ApisTox bands are separate
+# held-out / contrast diagnostics, NOT training. The ppdb_level->ug/bee band citation is embedded
+# in the provenance (do not claim >100 ug/bee without it).
 #
 # All-soft per blueprint §5.1b/§5.1c; windows from the existing bee precedent
 # (objectives_scaffold_brics_bee.yaml: MW 50-600, num_rings<=8). Every ACTIVE objective sets
@@ -27,7 +28,7 @@ objectives:
   - {name: bee, source: rag, goal: maximize, low: 0.0, high: 1.0,
      rag_k: 10, rag_agg: mean, weight: 2.5, abstain_on_fail: false}
 
-  # --- inherited non-toxicity (soft applicability-domain scaling) ---
+  # --- included model-score non-toxicity objectives from a Stage-1 prior (soft AD scaling) ---
   - {name: skin, source: jaqpot, model_id: "2082",
      output_key: "jaqpotMetadata.probabilities.1",
      goal: minimize, low: 0.0, high: 1.0, weight: 0.8, ad: soft, ad_floor: 0.3,

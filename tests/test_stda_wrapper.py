@@ -122,33 +122,44 @@ def test_compute_metrics_no_bright_lines():
     assert all(v is None for v in m.values())
 
 
-def test_f_weighted_mean_not_none_for_edge_line():
-    # regression: octinoxate's single bright transition is at 4.30 eV = 288.3 nm, just BELOW the
-    # 290 nm discrete window, yet its broadened absorbance enters the band so lambda_c/UVA/UVB are
-    # finite. f_weighted_mean_nm must NOT be None in that case (previously it was).
+def test_edge_line_two_wavelength_means():
+    # octinoxate's single bright transition is at 4.30 eV = 288.3 nm, just BELOW the 290 nm discrete
+    # window, yet its broadened absorbance enters the band so lambda_c/UVA/UVB are finite. Blocker 7:
+    # f_weighted_mean_nm (DISCRETE) is NULL (undefined — no line in-window), while the SEPARATELY
+    # named absorbance_weighted_mean_nm (BROADENED centroid) is finite.
     m = W.compute_metrics([(4.30, 1.0)], sigma_ev=0.40)
-    assert m["lambda_c_nm"] is not None                 # window absorbs
+    assert m["lambda_c_nm"] is not None                          # window absorbs
     assert m["uva_integral"] + m["uvb_integral"] > 0
-    assert m["f_weighted_mean_nm"] is not None           # <-- the fix
-    assert 290.0 <= m["f_weighted_mean_nm"] <= 400.0
+    assert m["f_weighted_mean_nm"] is None                       # discrete: undefined -> null
+    assert m["absorbance_weighted_mean_nm"] is not None          # broadened: finite
+    assert 290.0 <= m["absorbance_weighted_mean_nm"] <= 400.0
 
 
-def test_f_weighted_mean_consistency_invariant():
-    # invariant: whenever the 290-400 window absorbs (lambda_c defined), f_weighted_mean is defined.
+def test_f_weighted_mean_single_definition_discrete():
+    # f_weighted_mean_nm is ALWAYS the discrete oscillator-weighted line mean (one definition):
+    # finite iff a bright line lies inside [290,400], else null — never the broadened fallback.
+    m_in = W.compute_metrics([(W.EV_TO_NM / 360.0, 1.0)], sigma_ev=0.30)    # line in-window
+    assert m_in["f_weighted_mean_nm"] == pytest.approx(360.0, abs=1e-6)
+    m_out = W.compute_metrics([(4.30, 1.0)], sigma_ev=0.30)                 # line at 288, out
+    assert m_out["f_weighted_mean_nm"] is None
+
+
+def test_absorbance_weighted_mean_consistency_invariant():
+    # invariant: whenever the 290-400 window absorbs (lambda_c defined), absorbance_weighted_mean is
+    # defined (the metric that must never be spuriously null on a real absorber).
     for e in (4.10, 4.30, 3.50, 3.10):                   # 302, 288, 354, 400 nm
         m = W.compute_metrics([(e, 0.8)], sigma_ev=0.35)
         if m["lambda_c_nm"] is not None:
-            assert m["f_weighted_mean_nm"] is not None, f"None fw at {W.EV_TO_NM / e:.0f} nm"
+            assert m["absorbance_weighted_mean_nm"] is not None, f"null awm at {W.EV_TO_NM / e:.0f} nm"
 
 
-def test_aggregate_species_f_weighted_mean_not_none():
-    # a converged species whose only bright line is the 288 nm edge transition must aggregate a
-    # finite f_weighted_mean_nm (the reported real-run failure was at the aggregate level).
+def test_aggregate_species_absorbance_weighted_mean_not_none():
     species = [{"energy_hartree": -100.0, "converged": True,
                 "excitations": [(4.30, 1.0)], "failure_reason": None}]
     res = W.aggregate_species(species, sigma_ev=0.40)
-    assert res["f_weighted_mean_nm"] is not None
-    assert 290.0 <= res["f_weighted_mean_nm"] <= 400.0
+    assert res["absorbance_weighted_mean_nm"] is not None
+    assert 290.0 <= res["absorbance_weighted_mean_nm"] <= 400.0
+    assert res["f_weighted_mean_nm"] is None             # discrete undefined for the 288 nm line
 
 
 # --------------------------------------------------------------------------- #

@@ -1,7 +1,7 @@
-"""The Case-A/Case-B signed launchers must pass their OWN sha256 preflight: every pinned CODE /
-config hash must equal the sha256 of the in-repo file it verifies (S2-7). Titan-only data/model
-pins (base/vocab/reference/jaqpot pkls) are not checked here — they live off-repo and are verified
-on titan at launch."""
+"""The Case-A/Case-B signed launchers and matching smokes must pass their OWN sha256 preflight:
+every pinned CODE/config hash must equal the sha256 of the in-repo file it verifies (S2-7 / blocker 3).
+Data/model pins under /data are checked only when the file is present locally (gitignored cohort/
+reference bytes may be absent in a fresh checkout); titan-only base/vocab/pkl pins are not checked."""
 import hashlib
 import re
 from pathlib import Path
@@ -10,8 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# pins that map to reproducible in-repo files, per launcher
-COMMON_CODE_PINS = {
+_CODE = {
     'FINETUNE_SHA': 'scripts/finetune_rl.py',
     'REWARD_SHA': 'chemiker/rl/reward.py',
     'REINFORCE_SHA': 'chemiker/rl/reinforce.py',
@@ -20,12 +19,28 @@ COMMON_CODE_PINS = {
     'TOKENIZER_SHA': 'chemiker/tokenizers/smiles.py',
     'CONTAIN_SHA': 'chemiker/rl/launch_contain.py',
 }
-LAUNCHERS = {
-    'scripts/launch_case_b_uv.sh': {**COMMON_CODE_PINS,
-                                    'OBJ_SHA': 'config/objectives_case_b_uv_soft.yaml'},
-    'scripts/launch_case_a_bee.sh': {**COMMON_CODE_PINS,
-                                     'OBJ_SHA': 'config/objectives_case_a_bee_soft.yaml'},
+# per-script pin -> in-repo file (data files checked only if present locally)
+SCRIPTS = {
+    'scripts/launch_case_b_uv.sh': {
+        **_CODE,
+        'OBJ_SHA': 'config/objectives_case_b_uv_soft.yaml',
+        'HELDOUT_SHA': 'data/RAG/UV_filters/stda_pilot_frozen_v1.smi',
+        'HELDOUT_MANIFEST_SHA': 'config/case_b_heldout_eval_manifest.json',
+    },
+    'scripts/launch_case_a_bee.sh': {
+        **_CODE,
+        'OBJ_SHA': 'config/objectives_case_a_bee_soft.yaml',
+        'REF_SHA': 'data/RAG/apistox/contact_strict_train.smi',
+        'CSV_SHA': 'data/RAG/apistox/apistox.csv',
+        'PROV_SHA': 'data/RAG/apistox/case_a_split_provenance.json',
+    },
+    'scripts/smoke_case_b_uv.sh': {'OBJ_SHA': 'config/objectives_case_b_uv_soft.yaml'},
+    'scripts/smoke_case_a_bee.sh': {
+        'OBJ_SHA': 'config/objectives_case_a_bee_soft.yaml',
+        'REF_SHA': 'data/RAG/apistox/contact_strict_train.smi',
+    },
 }
+_DATA_PREFIXES = ('data/',)                      # checked only if present locally
 
 
 def _sha(path):
@@ -36,12 +51,15 @@ def _pins(text):
     return dict(re.findall(r'^([A-Z0-9_]+_SHA)=([0-9a-f]{64})\s*$', text, re.M))
 
 
-@pytest.mark.parametrize('launcher', sorted(LAUNCHERS))
-def test_case_launcher_code_pins_match_repo(launcher):
-    pins = _pins((ROOT / launcher).read_text())
+@pytest.mark.parametrize('script', sorted(SCRIPTS))
+def test_script_pins_match_repo(script):
+    pins = _pins((ROOT / script).read_text())
     checked = 0
-    for var, rel in LAUNCHERS[launcher].items():
-        assert var in pins, f'{launcher}: missing pin {var}'
-        assert pins[var] == _sha(ROOT / rel), f'{launcher}: {var} stale for {rel}'
+    for var, rel in SCRIPTS[script].items():
+        assert var in pins, f'{script}: missing pin {var}'
+        f = ROOT / rel
+        if rel.startswith(_DATA_PREFIXES) and not f.exists():
+            continue                             # gitignored data absent in a fresh checkout
+        assert pins[var] == _sha(f), f'{script}: {var} stale for {rel}'
         checked += 1
-    assert checked >= 8               # 7 code files + the case-specific objectives config
+    assert checked >= 1

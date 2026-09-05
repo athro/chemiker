@@ -1,0 +1,30 @@
+{
+  "purpose": "Case-B FROZEN held-out evaluation manifest (wispa-Pi 2026-09-05 blocker 6). Pins the disjoint held-out reference and the metric contract the FULL-RUN completion report must satisfy. Does NOT change the authorized 1,765-row training reference.",
+  "training_reference": {
+    "path": "/data/chemiker/data/RAG/uv/uv_high.smi",
+    "sha256": "e813670b1e1ffe1228e926700f887d150c5def614043a4e4a660ecb22e3be591",
+    "n": 1765,
+    "role": "authorized Stage-3 RAG homing training set (DFT-labelled 290-400 nm, osc>=0.3) — UNCHANGED"
+  },
+  "heldout_reference": {
+    "path": "data/RAG/UV_filters/stda_pilot_frozen_v1.smi",
+    "sha256": "e5a61900aeb7a6905cc1b9c2fa03d05c2480353666d5bb5b903807889c9e93dd",
+    "n": 21,
+    "role": "disjoint FROZEN held-out eval set = 21 EU Annex VI approved organic UV filters (ECHA/EU regulatory annotation)",
+    "disjointness_vs_training": {
+      "inchikey_overlap": 0,
+      "connectivity_first_block_overlap": 0,
+      "verified": true
+    },
+    "scope_caveat": "21 approved filters only (3 salt/inorganic rows excluded); enough for held-out homing/exact-copy reporting, NOT calibration breadth. A broader strong/weak-absorber held-out set is deferred (declared, not silently dropped)."
+  },
+  "scorer": "scripts/case_b_heldout_eval.py",
+  "required_report_metrics": [
+    "heldout_nn_homing_mean",
+    "exact_copy_rate",
+    "validity",
+    "unique_frac",
+    "int_diversity"
+  ],
+  "note": "Computed at full-run report time from the run's <output>.presentations.jsonl. The launcher SHA-pins this manifest and the held-out .smi so the reviewed evaluation basis is fixed before launch."
+}

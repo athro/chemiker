@@ -22,6 +22,29 @@ from chemiker.config import RLConfig, ObjectiveSpec
 from chemiker.oracles.base import BaseOracle, RDKitOracle
 
 
+def _internal_diversity(smiles_canon, sample: int = 256) -> float:
+    """Mean pairwise (1 - ECFP4 Tanimoto) over the DISTINCT canonical SMILES (deterministic
+    head cap at `sample`; 0.0 for <2 distinct). Used for the final-eval diversity gate."""
+    from rdkit import DataStructs
+    from rdkit.Chem import AllChem
+    uniq = list(dict.fromkeys(smiles_canon))          # distinct, order-preserving, no RNG
+    if len(uniq) > sample:
+        uniq = uniq[:sample]
+    fps = []
+    for s in uniq:
+        m = Chem.MolFromSmiles(s)
+        if m is not None:
+            fps.append(AllChem.GetMorganFingerprintAsBitVect(m, 2, 2048))
+    if len(fps) < 2:
+        return 0.0
+    total, cnt = 0.0, 0
+    for i in range(len(fps)):
+        for sim in DataStructs.BulkTanimotoSimilarity(fps[i], fps[i + 1:]):
+            total += (1.0 - sim)
+            cnt += 1
+    return (total / cnt) if cnt else 0.0
+
+
 def _logistic(z: float) -> float:
     """Numerically-stable logistic 1/(1+exp(-z)) in [0,1] (no exp overflow).
 
@@ -305,8 +328,31 @@ class RewardFunction:
 
         Diagnostics path: an all-report_only config is ALLOWED here and reports
         ``mean_reward: None`` with ``n_active_objectives: 0`` (never a fabricated
-        denominator). report_only terms still appear as des_/raw_."""
-        return self.aggregate_breakdowns(self._breakdowns(list(smiles_list)))
+        denominator). report_only terms still appear as des_/raw_.
+
+        Also emits fixed-N ``unique_frac`` + ``int_diversity`` over the valid set (Pi
+        2026-09-05 blocker 2) so the publication gate can enforce diversity; computed
+        identically for before/after so the base is a matched baseline."""
+        smiles_list = list(smiles_list)
+        breakdowns = self._breakdowns(smiles_list)
+        out = self.aggregate_breakdowns(breakdowns)
+        out.update(self._diversity_metrics(smiles_list, breakdowns))
+        return out
+
+    @staticmethod
+    def _diversity_metrics(smiles_list, breakdowns) -> Dict[str, float]:
+        """unique_frac = distinct-canonical / valid; int_diversity = mean(1 - ECFP4 Tanimoto)
+        over the distinct set (deterministic head-capped, no RNG)."""
+        canon = []
+        for s, b in zip(smiles_list, breakdowns):
+            if b.valid:
+                m = Chem.MolFromSmiles(s) if s else None
+                if m is not None:
+                    canon.append(Chem.MolToSmiles(m))
+        n = len(canon)
+        unique_frac = (len(set(canon)) / n) if n else 0.0
+        return {'unique_frac': float(unique_frac),
+                'int_diversity': float(_internal_diversity(canon))}
 
     def aggregate_breakdowns(self, breakdowns) -> Dict[str, float]:
         """Diagnostics from PRECOMPUTED breakdowns (so the RL loop scores ONCE and reuses the same

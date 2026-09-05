@@ -201,31 +201,32 @@ def compute_metrics(exc: list[tuple[float, float]], sigma_ev: float) -> dict:
     bright = [(e, f) for e, f in exc if f > 0.0]
     if not bright:
         return {k: None for k in ("uva_uvb_ratio", "uva_integral", "uvb_integral",
-                                   "f_weighted_mean_nm", "sum_f_above_340", "lambda_c_nm",
+                                   "f_weighted_mean_nm", "absorbance_weighted_mean_nm",
+                                   "sum_f_above_340", "lambda_c_nm",
                                    "lambda_max_nm", "leading_f")}
     grid = [280.0 + 0.5 * i for i in range(int((500.0 - 280.0) / 0.5) + 1)]
     a = _gaussian_spectrum(bright, sigma_ev, grid)
     uvb = _band_integral(grid, a, *UVB_BAND)
     uva = _band_integral(grid, a, *UVA_BAND)
-    # f-weighted mean wavelength over the 290-400 window.
-    # PRIMARY: oscillator-strength-weighted mean of the DISCRETE bright lines inside [290,400].
+    # TWO SEPARATELY-NAMED wavelength means over the 290-400 window (Pi 2026-09-05 blocker 7 — a
+    # single field must NOT have two molecule-dependent definitions):
+    #   f_weighted_mean_nm         = oscillator-strength-weighted mean of the DISCRETE bright lines
+    #                                inside [290,400]; NULL when no line lies in-window (undefined).
+    #   absorbance_weighted_mean_nm = absorbance-weighted centroid of the BROADENED 290-400 spectrum;
+    #                                defined whenever the window absorbs (same condition as lambda_c),
+    #                                so it is finite for e.g. octinoxate's 4.30 eV (288 nm) line whose
+    #                                broadened shape enters the band. These are NOT interchangeable.
     win = [(EV_TO_NM / e, f) for e, f in bright if 290.0 <= EV_TO_NM / e <= 400.0]
     fw = (sum(nm * f for nm, f in win) / sum(f for _, f in win)) if win else None
-    # FALLBACK (bug fix): if NO discrete line sits in the window but the BROADENED spectrum still
-    # absorbs there — a bright line just outside 290/400 whose Gaussian line shape enters the band,
-    # e.g. octinoxate's 4.30 eV (288 nm) transition, for which lambda_c / UVA / UVB are all finite —
-    # use the absorbance-weighted centroid of the broadened spectrum over [290,400]. This makes
-    # f_weighted_mean_nm consistent with those metrics instead of spuriously None.
-    if fw is None:
-        _num = _den = 0.0
-        for k in range(1, len(grid)):
-            x0, x1 = grid[k - 1], grid[k]
-            if x1 <= 290.0 or x0 >= 400.0:
-                continue
-            seg = 0.5 * (a[k - 1] + a[k]) * (x1 - x0)
-            _num += 0.5 * (x0 + x1) * seg
-            _den += seg
-        fw = (_num / _den) if _den > 0.0 else None
+    _num = _den = 0.0
+    for k in range(1, len(grid)):
+        x0, x1 = grid[k - 1], grid[k]
+        if x1 <= 290.0 or x0 >= 400.0:
+            continue
+        seg = 0.5 * (a[k - 1] + a[k]) * (x1 - x0)
+        _num += 0.5 * (x0 + x1) * seg
+        _den += seg
+    awm = (_num / _den) if _den > 0.0 else None
     sum_f_340 = sum(f for e, f in bright if EV_TO_NM / e > F_ABOVE_NM)
     # lambda_c: wavelength where cumulative 290->lc reaches 90% of the 290-400 area
     total_290_400 = uvb + uva
@@ -257,6 +258,7 @@ def compute_metrics(exc: list[tuple[float, float]], sigma_ev: float) -> dict:
         "uvb_integral": uvb,                        # the ratio DENOMINATOR
         "uva_uvb_ratio": ratio,
         "f_weighted_mean_nm": fw,
+        "absorbance_weighted_mean_nm": awm,
         "sum_f_above_340": sum_f_340,
         "lambda_c_nm": lambda_c,
         "lambda_max_nm": EV_TO_NM / lead[0],
@@ -277,7 +279,8 @@ def boltzmann_weights(energies_hartree, temperature_k: float) -> list[float]:
 
 
 _LEAD_METRICS = ("uva_integral", "uvb_integral", "uva_uvb_ratio", "f_weighted_mean_nm",
-                 "sum_f_above_340", "lambda_c_nm", "lambda_max_nm", "leading_f")
+                 "absorbance_weighted_mean_nm", "sum_f_above_340", "lambda_c_nm",
+                 "lambda_max_nm", "leading_f")
 
 
 def aggregate_species(species: list[dict], sigma_ev: float,

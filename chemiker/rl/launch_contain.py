@@ -39,6 +39,15 @@ from typing import Callable, List, Optional, Sequence, Tuple
 # A validator inspects the finished attempt dir and returns an error string (reject) or None (ok).
 Validator = Callable[[Path, str], Optional[str]]
 
+
+class PublishError(RuntimeError):
+    """Raised on a mid-publication I/O failure AFTER a fail-closed rollback."""
+
+
+def _isnum(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and x not in (
+        float('inf'), float('-inf'))
+
 _OOM_MARKERS = (
     'CUDA out of memory', 'CUBLAS_STATUS_ALLOC_FAILED', 'torch.cuda.OutOfMemoryError',
     'RuntimeError: CUDA error: out of memory', 'DefaultCPUAllocator: not enough memory',
@@ -113,25 +122,43 @@ def _quarantine(attempt_dir: Path, quarantine_root: Path, reason: str) -> Path:
 
 
 def _publish(attempt_dir: Path, publish_base: Path, validator_report: dict) -> None:
-    """Move every `<attempt>/<name>.*` artifact to the publish dir, then write the outer
-    PUBLISHED marker LAST as the completion signal. Fails closed if a target exists."""
+    """Move every `<attempt>/<name>.*` artifact to the publish dir, then write the PUBLISHED marker
+    LAST. Fails closed: no-clobber every target first; on ANY mid-move I/O failure, roll every
+    already-moved file BACK to the attempt dir and raise PublishError so the caller quarantines
+    (Pi blocker 4 — never leave partial files in the canonical publish dir)."""
     publish_dir = publish_base.parent
     publish_dir.mkdir(parents=True, exist_ok=True)
     name = publish_base.name
     produced = sorted(p for p in attempt_dir.iterdir()
                       if p.name == name or p.name.startswith(name + '.'))
-    # no-clobber every publish target BEFORE moving anything
-    for p in produced:
-        target = publish_dir / p.name
-        if target.exists():
-            raise FileExistsError(f'publish target already exists (no-clobber): {target}')
-    for p in produced:
-        shutil.move(str(p), str(publish_dir / p.name))
+    for p in produced:                             # no-clobber BEFORE moving anything
+        if (publish_dir / p.name).exists():
+            raise FileExistsError(f'publish target already exists (no-clobber): {publish_dir / p.name}')
+    moved = []                                     # (dest_in_publish, original_in_attempt)
+    try:
+        for p in produced:
+            dest = publish_dir / p.name
+            shutil.move(str(p), str(dest))
+            moved.append((dest, attempt_dir / p.name))
+    except Exception as e:
+        for dest, orig in reversed(moved):         # ROLLBACK — fail closed
+            try:
+                shutil.move(str(dest), str(orig))
+            except Exception:
+                pass
+        raise PublishError(f'mid-publication I/O failure, rolled back {len(moved)} file(s): {e}')
+    # immutable copy/hash of the launch manifest inside the PUBLISHED record (Pi blocker 3)
+    lm = attempt_dir / 'launch_manifest.json'
+    lm_sha = None
+    if lm.exists():
+        from chemiker.training.checkpoint import sha256_file
+        lm_sha = sha256_file(str(lm))
     # COMPLETE/PUBLISHED marker written LAST (atomic) — this is the publication signal.
-    _atomic_write_json(publish_base.parent / (name + '.PUBLISHED.json'),
+    _atomic_write_json(publish_dir / (name + '.PUBLISHED.json'),
                        {'status': 'PUBLISHED', 'model': name,
                         'validated': validator_report,
-                        'published_files': [p.name for p in produced]})
+                        'published_files': [p.name for p in produced],
+                        'launch_manifest_sha256': lm_sha})
 
 
 def run_contained(cmd: Sequence[str], attempt_dir: Path, publish_base: Path,
@@ -183,6 +210,10 @@ def run_contained(cmd: Sequence[str], attempt_dir: Path, publish_base: Path,
         q = _quarantine(attempt_dir, quarantine_root, 'publish-clobber')
         _atomic_write_json(q / 'PUBLISH_ERROR.json', {'error': str(e)})
         return 'quarantined:publish-clobber', q
+    except PublishError as e:                       # mid-publish I/O failure (already rolled back)
+        q = _quarantine(attempt_dir, quarantine_root, 'publish-io')
+        _atomic_write_json(q / 'PUBLISH_ERROR.json', {'error': str(e)})
+        return 'quarantined:publish-io', q
     return 'published', publish_base.parent
 
 
@@ -192,9 +223,19 @@ def _named(name: str, fn: Validator) -> Validator:
     return fn
 
 
+_INNER_HASH_FILES = {                      # inner-manifest sha256 key -> sidecar suffix
+    'model_pt': '',
+    'vocab_json': '.vocab.json',
+    'presentations_jsonl': '.presentations.jsonl',
+    'endpoint_history_json': '.endpoint_history.json',
+    'checkpoint_pt': '.ckpt.pt',
+}
+
+
 def validate_inner_complete_and_hash(attempt_dir: Path, name: str) -> Optional[str]:
-    """The trainer's own COMPLETE manifest must exist, say COMPLETE, and its recorded model
-    hash must match the model file actually on disk (schema + hash check)."""
+    """The trainer's COMPLETE manifest must exist, say COMPLETE, and EVERY hash it records must
+    match the file on disk (Pi blocker 4 — not just model_pt), plus a schema/count check that the
+    persisted presentations count equals the actual JSONL line count."""
     from chemiker.training.checkpoint import sha256_file
     comp = attempt_dir / (name + '.COMPLETE.json')
     if not comp.exists():
@@ -205,13 +246,31 @@ def validate_inner_complete_and_hash(attempt_dir: Path, name: str) -> Optional[s
         return f'inner COMPLETE manifest unreadable: {e}'
     if man.get('status') != 'COMPLETE':
         return f"inner status != COMPLETE: {man.get('status')}"
-    model = attempt_dir / name
-    if not model.exists():
-        return f'model file missing: {name}'
-    recorded = (man.get('sha256') or {}).get('model_pt')
-    actual = sha256_file(str(model))
-    if recorded and recorded != actual:
-        return f'model hash mismatch: manifest {recorded[:12]} != disk {actual[:12]}'
+    shas = man.get('sha256') or {}
+    if not shas.get('model_pt'):
+        return 'inner manifest has no model_pt hash'
+    verified = 0
+    for key, recorded in shas.items():
+        if recorded is None:
+            continue
+        suffix = _INNER_HASH_FILES.get(key)
+        if suffix is None:
+            continue
+        f = attempt_dir / (name + suffix)
+        if not f.exists():
+            return f'inner manifest records {key} but file is missing: {f.name}'
+        if sha256_file(str(f)) != recorded:
+            return f'{key} hash mismatch vs inner manifest'
+        verified += 1
+    if verified == 0:
+        return 'no inner artifact hashes could be verified'
+    # schema/count: persisted presentation count must equal the JSONL line count
+    npres = man.get('n_presentations')
+    pj = attempt_dir / (name + '.presentations.jsonl')
+    if npres is not None and pj.exists():
+        actual = sum(1 for ln in pj.read_text().splitlines() if ln.strip())
+        if actual != npres:
+            return f'presentations count mismatch: manifest {npres} != file {actual}'
     return None
 
 
@@ -270,24 +329,27 @@ def validate_endpoint_coverage(attempt_dir: Path, name: str, *,
     after = man.get('after_eval') or {}
 
     validity = after.get('validity')
-    if validity is None or validity < min_validity:
+    if not _isnum(validity) or validity < min_validity:
         return f'final validity {validity} < {min_validity}'
-    uniq = after.get('unique_frac', after.get('uniqueness'))
-    if uniq is not None and uniq < min_unique_frac:
-        return f'final unique fraction {uniq} < {min_unique_frac}'
+    # REQUIRED (Pi blocker 2): the fixed-N uniqueness field must exist so the gate can fire.
+    uniq = after.get('unique_frac')
+    if not _isnum(uniq):
+        return 'final eval has no finite unique_frac — the diversity gate cannot fire (fail-open)'
+    if uniq < min_unique_frac:
+        return f'final unique_frac {uniq} < {min_unique_frac}'
 
     for ep in require_endpoints:
-        if f'des_{ep}' not in after:
-            return f'required endpoint "{ep}" absent from final eval (des_{ep} missing) — quarantine'
-        val = after[f'des_{ep}']
-        if val is None or (isinstance(val, float) and (val != val)):
-            return f'required endpoint "{ep}" produced a non-finite/None desirability'
-        abstain = after.get(f'abstain_{ep}')
-        if abstain is not None:
-            coverage = 1.0 - float(abstain)
-            if coverage < min_coverage:
-                return (f'endpoint "{ep}" coverage {coverage:.3f} < {min_coverage} '
-                        f'(abstained on {abstain:.3f} of molecules)')
+        # REQUIRE des_/raw_/abstain_/ad_ all present and finite (no silent accept on missing keys)
+        for pfx in ('des_', 'raw_', 'abstain_', 'ad_'):
+            key = f'{pfx}{ep}'
+            if key not in after:
+                return f'required endpoint "{ep}" missing {key} in final eval (fail-open) — quarantine'
+            if not _isnum(after[key]):
+                return f'endpoint "{ep}" {key} is non-finite: {after[key]}'
+        coverage = 1.0 - float(after[f'abstain_{ep}'])
+        if coverage < min_coverage:
+            return (f'endpoint "{ep}" coverage {coverage:.3f} < {min_coverage} '
+                    f'(abstained on {after[f"abstain_{ep}"]:.3f} of molecules)')
     for ro in require_report_only:
         if f'des_{ro}' not in after:
             return f'report_only diagnostic "{ro}" absent from final eval'
