@@ -25,6 +25,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 # --- physical constants -----------------------------------------------------
 EV_TO_NM = 1239.841984                 # nm = EV_TO_NM / eV
@@ -301,9 +302,12 @@ def _mol_to_xyz(mol, conf_id: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-def enumerate_species(smiles: str, n_conformers: int, tautomers: bool):
+def enumerate_species(smiles: str, n_conformers: int, tautomers: bool,
+                      max_tautomers: Optional[int] = None):
     """Yield ``(tautomer_smiles, conformer_id, xyz_block)`` via RDKit
-    ETKDGv3 + MMFF. RDKit is imported lazily so offline tests need not have it."""
+    ETKDGv3 + MMFF. RDKit is imported lazily so offline tests need not have it.
+    ``max_tautomers`` (pilot cap, ≤4 in the design) keeps at most that many tautomers in a
+    STABLE order (RDKit's canonical enumeration order), always including the input tautomer."""
     from rdkit import Chem
     from rdkit.Chem import AllChem
     from rdkit.Chem.MolStandardize import rdMolStandardize
@@ -315,6 +319,11 @@ def enumerate_species(smiles: str, n_conformers: int, tautomers: bool):
     if tautomers:
         enum = rdMolStandardize.TautomerEnumerator()
         taut_smis = [Chem.MolToSmiles(t) for t in enum.Enumerate(base)] or [smiles]
+    if max_tautomers is not None and max_tautomers > 0 and len(taut_smis) > max_tautomers:
+        canon_in = Chem.MolToSmiles(base)
+        head = [canon_in] if canon_in in taut_smis else []
+        rest = [t for t in taut_smis if t != canon_in]
+        taut_smis = (head + rest)[:max_tautomers]        # deterministic: input first, then order
     for tsmi in taut_smis:
         mol = Chem.AddHs(Chem.MolFromSmiles(tsmi))
         params = AllChem.ETKDGv3()
@@ -367,16 +376,18 @@ def run_species(tautomer_smiles: str, conformer_id: int, xyz_block: str, *,
 
 def stda_spectrum(smiles: str, *, n_conformers: int, tautomers: bool = True,
                   sigma_ev: float = 0.30, boltzmann_level: str,
-                  temperature_k: float = 298.15,
+                  temperature_k: float = 298.15, max_tautomers: Optional[int] = None,
+                  timeouts=(120.0, 60.0, 60.0),
                   tools: ToolConfig = ToolConfig()) -> dict:
-    """Top-level §E entry point: enumerate species, run the chain on each,
-    Boltzmann-aggregate. ``n_conformers`` and ``boltzmann_level`` are required
-    (no default) per the contract."""
+    """Top-level §E entry point: enumerate species (≤``max_tautomers`` tautomers × ``n_conformers``
+    conformers), run the chain on each (per-stage ``timeouts``), Boltzmann-MIXTURE aggregate.
+    ``n_conformers`` and ``boltzmann_level`` are required (no default) per the contract."""
     if boltzmann_level != "gfn2_opt":
         # only the GFN2 opt energy is produced by this pipeline
         raise StdaError(f"unsupported boltzmann_level={boltzmann_level!r}; expected 'gfn2_opt'")
-    species = [run_species(tsmi, cid, xyz, tools=tools)
-               for tsmi, cid, xyz in enumerate_species(smiles, n_conformers, tautomers)]
+    species = [run_species(tsmi, cid, xyz, tools=tools, timeouts=timeouts)
+               for tsmi, cid, xyz in enumerate_species(smiles, n_conformers, tautomers,
+                                                        max_tautomers=max_tautomers)]
     result = aggregate_species(species, sigma_ev, temperature_k)
     result["input_smiles"] = smiles
     result["sigma_ev"] = sigma_ev

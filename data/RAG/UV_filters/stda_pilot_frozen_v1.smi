@@ -1,0 +1,31 @@
+# FROZEN sTDA pilot molecule set v1 (Case-B physics tier).
+# Source: data/RAG/UV_filters/uv_filters.smi (24 EU Annex VI approved organic UV filters).
+# Scope (titan-available ONLY): uv_high.smi / uv_low.smi are NOT on titan (wispa-side), so the
+#   diverse strong/weak-absorber held-out set is DEFERRED; this set is the approved filters only,
+#   enough for a cost/sensitivity pilot, NOT for calibration breadth (declared, not silently dropped).
+# Excluded: 3 salt/inorganic rows (disconnected '.' fragments), out of scope for a single-species QM pilot:
+#   - camphor_benzalkonium_methosulfate
+#   - benzophenone-5
+#   - disodium_phenyldibenzimidazoletetrasulfonate
+# Kept: 21 organic filters (format: SMILES<TAB>name). Version-pinned; the runner records this file's sha256.
+O=C(OC1CC(C)CC(C)(C)C1)C=2C=CC=CC2O	homosalate
+O=C(C=1C=CC=CC1)C2=CC=C(OC)C=C2O	benzophenone-3
+O=S(=O)(O)C1=CC=C2N=C(NC2=C1)C=3C=CC=CC3	phenylbenzimidazolesulfonic_acid
+O=C1C(=CC2=CC=C(C=C2)C=C3C(=O)C4(CCC3C4(C)C)CS(=O)(=O)O)C5CCC1(CS(=O)(=O)O)C5(C)C	terephthalylidene_dicamphor_sulfonic_acid
+O=C(C1=CC=C(OC)C=C1)CC(=O)C2=CC=C(C=C2)C(C)(C)C	butyl_methoxydibenzoylmethane
+O=C1C(=CC2=CC=C(C=C2)S(=O)(=O)O)C3CCC1(C)C3(C)C	benzylidene_camphor_sulfonic_acid
+N#CC(C(=O)OCC(CC)CCCC)=C(C=1C=CC=CC1)C=2C=CC=CC2	octocrylene
+O=C(OCC(CC)CCCC)C=CC1=CC=C(OC)C=C1	ethylhexyl_methoxycinnamate
+O=C(OCCC(C)C)C=CC1=CC=C(OC)C=C1	isoamyl_p-methoxycinnamate
+O=C(OCC(CC)CCCC)C1=CC=C(C=C1)NC=2N=C(N=C(N2)NC3=CC=C(C=C3)C(=O)OCC(CC)CCCC)NC4=CC=C(C=C4)C(=O)OCC(CC)CCCC	ethylhexyl_triazone
+OC=1C(=CC(=CC1CC(C)C[Si](O[Si](C)(C)C)(O[Si](C)(C)C)C)C)N2N=C3C=CC=CC3=N2	drometrizole_trisiloxane
+O=C(OCC(CC)CCCC)C1=CC=C(C=C1)NC=2N=C(N=C(N2)NC3=CC=C(C=C3)C(=O)NC(C)(C)C)NC4=CC=C(C=C4)C(=O)OCC(CC)CCCC	diethylhexyl_butamido_triazone
+O=C(OCC(CC)CCCC)C=1C=CC=CC1O	ethylhexyl_salicylate
+O=C(OCC(CC)CCCC)C1=CC=C(C=C1)N(C)C	ETHYLHEXYL_DIMETHYL_PABA
+O=C(C=1C=CC=CC1)C=2C=C(C(OC)=CC2O)S(=O)(=O)O	benzophenone-4
+OC=1C(=CC(=CC1CC=2C=C(C=C(C2O)N3N=C4C=CC=CC4=N3)C(C)(C)CC(C)(C)C)C(C)(C)CC(C)(C)C)N5N=C6C=CC=CC6=N5	methylene_bisbenzotriazolyl_tetramethylbutylphenol
+OC=1C=C(OCC(CC)CCCC)C=CC1C2=NC(=NC(=N2)C=3C=CC(OCC(CC)CCCC)=CC3O)C=4C=CC(OC)=CC4	bis-ethylhexyloxyphenol_methoxyphenyl_triazine
+O=C(OCCCCCC)C=1C=CC=CC1C(=O)C2=CC=C(C=C2O)N(CC)CC	diethylamino_hydroxybenzoyl_hexyl_benzoate
+N1=NC(C2=CC=CC=C2)=C(N=C1C=3C=CC(=CC3)C=4N=NC(C=5C=CC=CC5)=C(N4)C=6C=CC=CC6)C=7C=CC=CC7	phenylene_bis-diphenyltriazine
+N#CC(C(=O)OCCOCC)=C1C=C(NCCCOC)CCC1	methoxypropylamino_cyclohexenylidene_ethoxyethylcyanoacetate
+O=C(C1=CC=C(C=C1O)N(CC)CC)C=2C=CC=CC2C(=O)N3CCN(C(=O)C=4C=CC=CC4C(=O)C5=CC=C(C=C5O)N(CC)CC)CC3	bis-(diethylaminohydroxybenzoyl_benzoyl)_piperazine

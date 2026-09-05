@@ -1,0 +1,94 @@
+"""sTDA pilot RUNNER (task b): frozen-list load, hard-fail policy, manifest + outputs, path guard.
+No real QM toolchain is invoked — _run_one is replaced by a fake so the orchestration is testable
+offline."""
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'scripts'))
+import run_stda_pilot as R
+
+
+def test_frozen_list_is_21_organic():
+    mols = R.load_frozen_list('data/RAG/UV_filters/stda_pilot_frozen_v1.smi')
+    assert len(mols) == 21                                  # 24 approved - 3 salts
+    names = {n for _s, n in mols}
+    assert 'homosalate' in names
+    assert 'benzophenone-5' not in names                    # excluded salt
+    for smi, _n in mols:
+        assert '.' not in smi                               # no disconnected salt fragments
+
+
+def test_sha256_file_and_missing(tmp_path):
+    f = tmp_path / 'x.bin'
+    f.write_bytes(b'abc')
+    assert len(R.sha256_file(str(f))) == 64
+    assert R.sha256_file(str(tmp_path / 'nope')) is None
+
+
+def test_decide_hard_fail_threshold():
+    good = [{'n_species_converged': 2}] * 4 + [{'n_species_converged': 0}]   # 20% failed
+    hf, _ = R.decide_hard_fail(good, hard_fail_frac=0.20)
+    assert hf is False
+    bad = [{'n_species_converged': 0}] * 2 + [{'n_species_converged': 3}] * 2  # 50% failed
+    hf2, reason = R.decide_hard_fail(bad, hard_fail_frac=0.20)
+    assert hf2 is True and '50' in reason.replace('.0', '')
+
+
+def test_tool_manifest_structure():
+    man = R.tool_manifest()
+    assert {'xtb', 'xtb4stda', 'stda', 'param_stda1.xtb'} <= set(man)
+    for v in man.values():
+        assert 'path' in v and 'present' in v and 'sha256' in v
+
+
+def _fake_runner(args):
+    smi, name, params = args
+    # deterministic fake aggregate; 'FAILME' molecules model all-species failure.
+    conv = 0 if name == 'FAILME' else 2
+    return {'input_smiles': smi, 'name': name, 'n_species_attempted': 2,
+            'n_species_converged': conv, 'partial_failure': conv == 1,
+            'uva_uvb_ratio': 1.2, 'f_weighted_mean_nm': 345.0, 'sum_f_above_340': 0.8,
+            'lambda_c_nm': 360.0, 'lambda_max_nm': 350.0, 'species': []}
+
+
+def _mini_frozen(tmp_path):
+    f = tmp_path / 'frozen.smi'
+    f.write_text('# header\nc1ccccc1\tbenzene\nCCO\tethanol\nCC\tmethane\n')  # all converge
+    return str(f)
+
+
+def test_run_pilot_writes_outputs_and_manifest(tmp_path):
+    out = tmp_path / 'stda_pilot'
+    man = R.run_pilot(_mini_frozen(tmp_path), str(out), workers=1, runner=_fake_runner,
+                      n_conformers=3, max_tautomers=4)
+    assert man['n_molecules'] == 3
+    assert man['frozen_list_sha256'] and man['params']['max_tautomers'] == 4
+    assert (out / 'run_manifest.json').exists()
+    agg = json.loads((out / 'aggregate.json').read_text())
+    assert len(agg) == 3
+    assert (out / 'mol_benzene.json').exists()
+    assert man['hard_fail'] is False                        # 0 all-failed
+    assert man['n_partial_failure'] == 0
+
+
+def test_run_pilot_hard_fail_raises_when_over_threshold(tmp_path):
+    f = tmp_path / 'f.smi'
+    f.write_text('CC\tFAILME\nCCO\tok\n')                    # 50% all-failed
+    with pytest.raises(SystemExit):
+        R.run_pilot(str(f), str(tmp_path / 'p'), workers=1, runner=_fake_runner)
+
+
+def test_run_pilot_refuses_protected_path(tmp_path):
+    with pytest.raises(SystemExit):
+        R.run_pilot(_mini_frozen(tmp_path), '/data/chemiker/data/pubchem_stage1/x',
+                    workers=1, runner=_fake_runner)
+
+
+def test_dry_run_writes_only_manifest(tmp_path):
+    out = tmp_path / 'dry'
+    R.run_pilot(_mini_frozen(tmp_path), str(out), workers=1, runner=_fake_runner, dry_run=True)
+    assert (out / 'run_manifest.json').exists()
+    assert not (out / 'aggregate.json').exists()

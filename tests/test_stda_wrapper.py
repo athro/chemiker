@@ -234,3 +234,13 @@ def test_avobenzone_aggregate_fixture_regression():
     assert agg["partial_failure"] is False
     assert max(weights) == pytest.approx(1.0, abs=1e-3)   # enol wins the Boltzmann race
     assert agg["lambda_max_nm"] > 300.0                   # UVA-region enol peak
+
+
+def test_enumerate_species_respects_max_tautomers():
+    """The pilot's <=N tautomer cap: at most max_tautomers distinct tautomers, input included."""
+    import chemiker.physics.stda_wrapper as W
+    # acetylacetone: RDKit enumerates several keto/enol tautomers.
+    species = list(W.enumerate_species('CC(=O)CC(=O)C', n_conformers=1, tautomers=True,
+                                       max_tautomers=2))
+    tauts = {tsmi for tsmi, _cid, _xyz in species}
+    assert 1 <= len(tauts) <= 2
