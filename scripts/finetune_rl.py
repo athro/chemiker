@@ -15,6 +15,8 @@ Example:
 """
 
 import argparse
+import atexit
+import os
 from pathlib import Path
 
 import torch
@@ -56,12 +58,40 @@ def parse_args():
     p.add_argument('--batch-size', type=int, default=None)
     p.add_argument('--sigma', type=float, default=None)
     p.add_argument('--lr', type=float, default=None)
+    # --- Gate-3 runtime/resume controls (Pi blocker 5) ---
+    p.add_argument('--checkpoint-every', type=int, default=25,
+                   help='save an RL checkpoint every N steps (0=only at the end)')
+    p.add_argument('--max-wall-seconds', type=float, default=0.0,
+                   help='wall-clock cap: checkpoint + stop cleanly past this (0=off)')
+    p.add_argument('--resume', default=None,
+                   help='resume from an RL checkpoint (<output>.ckpt.pt); continues the step count')
+    p.add_argument('--force', action='store_true',
+                   help='overwrite existing outputs (skip the collision preflight)')
     return p.parse_args()
 
 
 def main():
     args = parse_args()
     device = torch.device(args.device)
+
+    # --- output-collision + atomic lock preflight (Pi blocker 5) ---
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    ckpt_path = out.with_suffix('.ckpt.pt')
+    _resuming = bool(args.resume)
+    if not _resuming and not args.force:
+        clash = [str(p) for p in (out, out.with_suffix('.vocab.json')) if p.exists()]
+        if clash:
+            raise SystemExit('Output collision (use --resume / --force): ' + ', '.join(clash))
+    _lock = str(out) + '.lock'
+    try:
+        _fd = os.open(_lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        os.write(_fd, f'pid={os.getpid()}\n'.encode())
+        os.close(_fd)
+    except FileExistsError:
+        raise SystemExit(f'Run lock present ({_lock}); another RL run may be writing this '
+                         f'output. Remove it only if no run is active.')
+    atexit.register(lambda: os.path.exists(_lock) and os.remove(_lock))
 
     # tokenizer + vocab
     tok = get_tokenizer('smiles', canonical=True, isomeric=True)
@@ -99,25 +129,35 @@ def main():
         scaffolds_path=args.scaffolds)
     trainer = MolecularRLTrainer(agent, prior, reward_fn, rl_cfg.optimization, device)
 
+    start_step = trainer.load_checkpoint(args.resume) if args.resume else 0
+
+    def _fmt(v):
+        return f'{v:.3f}' if isinstance(v, (int, float)) else str(v)
+
     # before
     print('\n--- Before fine-tuning ---')
     before = trainer.evaluate(args.eval_samples)
     for k, v in before.items():
-        print(f'    {k:18s}: {v:.3f}')
+        print(f'    {k:18s}: {_fmt(v)}')
 
-    # train
-    print(f'\n--- Fine-tuning ({rl_cfg.optimization.steps} steps) ---')
-    trainer.train()
+    # train (with checkpoint cadence + wall cap + resume — Pi blocker 5)
+    print(f'\n--- Fine-tuning ({rl_cfg.optimization.steps} steps, from step {start_step}) ---')
+    trainer.train(
+        checkpoint_path=str(ckpt_path),
+        save_every=(args.checkpoint_every or None),
+        max_wall_seconds=(args.max_wall_seconds or None),
+        start_step=start_step,
+    )
 
     # after
     print('\n--- After fine-tuning ---')
     after = trainer.evaluate(args.eval_samples)
     for k, v in after.items():
-        delta = v - before.get(k, 0.0)
-        print(f'    {k:18s}: {v:.3f}  ({delta:+.3f})')
+        delta = (v - before.get(k, 0.0)) if isinstance(v, (int, float)) \
+            and isinstance(before.get(k), (int, float)) else None
+        tail = f'  ({delta:+.3f})' if delta is not None else ''
+        print(f'    {k:18s}: {_fmt(v)}{tail}')
 
-    out = Path(args.output)
-    out.parent.mkdir(parents=True, exist_ok=True)
     agent.save(str(out))
     tok.vocabulary.save(out.with_suffix('.vocab.json'))
     print(f'\n  Saved fine-tuned model -> {out}')

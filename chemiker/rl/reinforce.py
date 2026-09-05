@@ -11,6 +11,9 @@ are recomputed with gradients via a teacher-forced forward pass, since
 `generate()` runs under no_grad.
 """
 
+import os
+import random
+import time
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -18,6 +21,8 @@ import torch
 import torch.nn.functional as F
 from loguru import logger
 from rdkit import Chem
+
+RL_CKPT_FORMAT = 'chemiker-rl-ckpt-1'
 
 from chemiker.config import GenerationConfig, RLOptimizationConfig
 from chemiker.models.base import BaseGenerator
@@ -106,13 +111,74 @@ class MolecularRLTrainer:
         gen = self.agent.generate(num_samples=num_samples, generation_config=self._gen_config())
         return self.reward_fn.evaluate(gen.sequences)
 
-    def train(self, steps: Optional[int] = None) -> List[Dict[str, float]]:
+    # ---- checkpoint / resume (Gate-3 runtime controls, Pi blocker 5) ----
+    def save_checkpoint(self, path, step: int) -> None:
+        """Atomic (tmp->rename) RL checkpoint: agent + optimizer + step + history + the
+        cumulative generated-molecule set + RNG, so --resume continues coherently."""
+        path = str(path)
+        cuda_rng = (torch.cuda.get_rng_state_all()
+                    if torch.cuda.is_available() else None)
+        blob = {
+            'format': RL_CKPT_FORMAT,
+            'step': int(step),
+            'agent_state': self.agent.state_dict(),
+            'optimizer_state': self.optimizer.state_dict(),
+            'history': self.history,
+            'seen_smiles': list(self.seen_smiles),
+            'rng': {'torch': torch.get_rng_state(), 'cuda': cuda_rng,
+                    'numpy': np.random.get_state(), 'python': random.getstate()},
+            'cfg': {'sigma': self.cfg.sigma, 'batch_size': self.cfg.batch_size,
+                    'learning_rate': self.cfg.learning_rate, 'steps': self.cfg.steps},
+        }
+        tmp = path + '.tmp'
+        torch.save(blob, tmp)
+        os.replace(tmp, path)
+        logger.info(f'RL checkpoint saved at step {step} -> {path}')
+
+    def load_checkpoint(self, path) -> int:
+        """Restore agent/optimizer/history/seen-set/RNG; return the completed step."""
+        b = torch.load(str(path), map_location=self.device, weights_only=False)
+        if b.get('format') != RL_CKPT_FORMAT:
+            raise ValueError(f'{path}: not a {RL_CKPT_FORMAT} checkpoint (got {b.get("format")!r})')
+        self.agent.load_state_dict(b['agent_state'])
+        self.optimizer.load_state_dict(b['optimizer_state'])
+        self.history = list(b.get('history', []))
+        self.seen_smiles = set(b.get('seen_smiles', []))
+        rng = b.get('rng') or {}
+        try:
+            if rng.get('torch') is not None:
+                torch.set_rng_state(rng['torch'].cpu().to(torch.uint8))
+            if rng.get('cuda') is not None and torch.cuda.is_available():
+                torch.cuda.set_rng_state_all([s.cpu().to(torch.uint8) for s in rng['cuda']])
+            if rng.get('numpy') is not None:
+                np.random.set_state(rng['numpy'])
+            if rng.get('python') is not None:
+                random.setstate(rng['python'])
+        except Exception as e:                       # RNG restore is best-effort
+            logger.warning(f'RL resume: RNG restore skipped ({e})')
+        step = int(b['step'])
+        logger.info(f'RL resume from {path}: completed_step={step}, '
+                    f'seen_smiles={len(self.seen_smiles):,}, history={len(self.history)}')
+        return step
+
+    def train(self, steps: Optional[int] = None, *, checkpoint_path=None,
+              save_every: Optional[int] = None, max_wall_seconds: Optional[float] = None,
+              start_step: int = 0) -> List[Dict[str, float]]:
         steps = steps or self.cfg.steps
         sigma = self.cfg.sigma
-        logger.info(f'RL fine-tuning: {steps} steps, batch={self.cfg.batch_size}, '
-                    f'sigma={sigma}, lr={self.cfg.learning_rate}, device={self.device}')
+        if start_step >= steps:
+            logger.info(f'RL already complete (start_step={start_step} >= steps={steps}); '
+                        f'no further steps.')
+            return self.history
+        logger.info(f'RL fine-tuning: steps {start_step + 1}..{steps}, batch={self.cfg.batch_size}, '
+                    f'sigma={sigma}, lr={self.cfg.learning_rate}, device={self.device}'
+                    + (f', wall_cap={max_wall_seconds}s' if max_wall_seconds else '')
+                    + (f', ckpt_every={save_every}->{checkpoint_path}' if (checkpoint_path and save_every) else ''))
+        t0 = time.time()
+        last_step, stopped_early, last_saved = start_step, False, None
 
-        for step in range(1, steps + 1):
+        for step in range(start_step + 1, steps + 1):
+            last_step = step
             self.agent.eval()  # disable dropout; grads still flow
 
             # 1. Sample a batch (no grad) -> token ids + SMILES.
@@ -166,6 +232,24 @@ class MolecularRLTrainer:
                             f'uniq_gen[step={rec["uniq_step"]} '
                             f'new={rec["uniq_new"]} total={rec["uniq_total"]}]')
 
-        logger.info(f'RL unique generated molecules (valid, canonical) over '
-                    f'{steps} steps: {len(self.seen_smiles):,}')
+            # checkpoint cadence (Pi blocker 5).
+            if checkpoint_path and save_every and (step % save_every == 0):
+                self.save_checkpoint(checkpoint_path, step)
+                last_saved = step
+            # wall-clock cap: checkpoint + stop cleanly so --resume continues.
+            if max_wall_seconds and (time.time() - t0) >= max_wall_seconds:
+                logger.info(f'RL wall cap {max_wall_seconds}s reached at step {step} — '
+                            f'checkpointing + stopping (resume with --resume).')
+                if checkpoint_path and last_saved != step:
+                    self.save_checkpoint(checkpoint_path, step)
+                    last_saved = step
+                stopped_early = True
+                break
+
+        # final checkpoint (only if this exact step wasn't just written by cadence/wall-cap).
+        if checkpoint_path and last_saved != last_step:
+            self.save_checkpoint(checkpoint_path, last_step)
+        logger.info(f'RL {"stopped early" if stopped_early else "complete"} at step {last_step}/'
+                    f'{steps} | unique generated molecules (valid, canonical): '
+                    f'{len(self.seen_smiles):,}')
         return self.history

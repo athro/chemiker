@@ -28,6 +28,8 @@ LOG=$RUNDIR/pubchem_safe_stage2.train.log
 GPU=${GPU:-0}                       # RL trainer is single-GPU (agent + frozen prior)
 MAX_LOADAVG=${MAX_LOADAVG:-24}
 MAX_GPU_TEMP=${MAX_GPU_TEMP:-80}
+CKPT_EVERY=${CKPT_EVERY:-25}        # RL checkpoint cadence (steps) — resumable
+MAX_WALL=${MAX_WALL:-14400}         # wall-clock safety cap (s): checkpoint + stop, then --resume
 
 # Trusted input hashes (VERIFIED here; abort on mismatch).
 BASE_SHA=c961964e490c06b52b431d668921677d3bd88185e4769addbcef36b7d8888902
@@ -49,7 +51,7 @@ _check_sha "$OBJ"   "$OBJ_SHA"   "objectives-config"
 # 2. no-clobber: refuse if ANY output already exists; NEVER truncate. (Scope guard: only
 #    pubchem_stage2/ is ever written — never stage1/, zinc/, diffusion/, or any rl_*.)
 mkdir -p "$RUNDIR"
-for f in "$OUT" "$OUT".vocab.json "$LOG"; do
+for f in "$OUT" "$OUT".vocab.json "$OUT".ckpt.pt "$OUT".lock "$LOG"; do
   if [ -e "$f" ]; then echo "REFUSE: output already exists (won't clobber): $f" >&2; exit 1; fi
 done
 
@@ -76,5 +78,7 @@ exec env CUDA_VISIBLE_DEVICES="$GPU" "$PY" scripts/finetune_rl.py \
   --jaqpot-mode offline \
   --device cuda \
   --eval-samples 300 \
+  --checkpoint-every "$CKPT_EVERY" \
+  --max-wall-seconds "$MAX_WALL" \
   --output "$OUT" \
   > "$LOG" 2>&1
