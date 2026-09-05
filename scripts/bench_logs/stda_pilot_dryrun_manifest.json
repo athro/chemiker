@@ -22,7 +22,7 @@
   "hard_fail_frac": 0.2,
   "global_wall_seconds": 3600.0,
   "max_loadavg": 24.0,
-  "git_commit": "0e2f7badc28969045658e33da57261d836d5f256",
+  "git_commit": "0934ef2044cee6805fe91600835672151466ebe8",
   "tools": {
     "xtb": {
       "path": "/data/chemiker/tools/xtb/bin/xtb",
@@ -56,6 +56,8 @@
       "present": true
     }
   },
+  "max_temp_c": 90.0,
+  "pause_temp_c": 85.0,
   "dry_run": true,
   "status": "DRY_RUN"
 }
