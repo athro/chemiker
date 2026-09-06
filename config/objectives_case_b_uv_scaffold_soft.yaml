@@ -1,0 +1,67 @@
+# Case B (UV filters) — Stage-3 RAG homing + BRICS SCAFFOLD steering + stronger synthesizability.
+#
+# = objectives_case_b_uv_soft.yaml + a soft BRICS scaffold objective (uv_scaffold) + a raised sa
+# weight. The BRICS target fragments are mined (FROZEN, deterministic) from the RAG TRAINING
+# reference uv_high.smi by scripts/mine_brics_scaffolds.py and supplied via --scaffolds (NOT the
+# EU-approved held-out set — mining from the held-out would leak it into training; overseer
+# confirmed uv_high 2026-09-06). Anti-gaming BRICS engine (numbered dummy labels kept; validated
+# 2026-06-29), min_frag_atoms 4, overlap mode. All-soft; every ACTIVE objective abstain_on_fail:false.
+
+constraints: []
+no_radicals: false
+invalid_reward: 0.0
+
+objectives:
+  # --- UV-filter homing (Stage-3 RAG signal) — weighted strong ---
+  - {name: uv, source: rag, goal: maximize, low: 0.0, high: 1.0,
+     rag_k: 10, rag_agg: mean, weight: 2.5, abstain_on_fail: false}
+
+  # --- BRICS scaffold steering (mined from uv_high via --scaffolds) — moderate soft weight ---
+  - {name: uv_scaffold, source: scaffold, scaffold_type: brics, scaffold_mode: overlap,
+     min_frag_atoms: 4, goal: maximize, low: 0.0, high: 1.0, weight: 0.8, abstain_on_fail: false}
+
+  # --- inherited non-toxicity (soft applicability-domain scaling) ---
+  - {name: skin, source: jaqpot, model_id: "2082",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.8, ad: soft, ad_floor: 0.3,
+     abstain_on_fail: false}
+  - {name: carcinogenicity, source: jaqpot, model_id: "2081",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.8, ad: soft, ad_floor: 0.3,
+     abstain_on_fail: false}
+
+  # --- former HARD constraints, now SOFT ---
+  - {name: molecular_weight, source: rdkit, goal: band, low: 200.0, high: 750.0,
+     edge_width: 30.0, weight: 0.5, abstain_on_fail: false}
+  - {name: num_rings, source: rdkit, goal: sigmoid, direction: decreasing,
+     midpoint: 10.0, width: 1.0, weight: 0.3, abstain_on_fail: false}
+  - {name: NumRadicalElectrons, source: rdkit, goal: sigmoid, direction: decreasing,
+     midpoint: 0.5, width: 0.25, weight: 0.3, abstain_on_fail: false}
+
+  # --- shaping: drug-likeness + STRONGER synthesizability (sa raised 0.2 -> 0.5) ---
+  - {name: qed, source: rdkit, goal: maximize, low: 0.0, high: 1.0, weight: 0.2,
+     abstain_on_fail: false}
+  - {name: sa,  source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.5,
+     abstain_on_fail: false}
+
+  # --- REPORT-ONLY diagnostic (chromophore extent) — NOT a reward term ---
+  - {name: largest_conjugated_system, source: rdkit, goal: sigmoid, direction: increasing,
+     midpoint: 6.0, width: 1.0, weight: 1.0, report_only: true, abstain_on_fail: false}
+
+optimization:
+  algorithm: reinvent
+  sigma: 80
+  steps: 150
+  batch_size: 32
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+  save_every: 50
+
+rag_fingerprint:
+  method: morgan
+  radius: 2
+  n_bits: 2048
+  use_features: false
+  use_chirality: false
+  metric: tanimoto

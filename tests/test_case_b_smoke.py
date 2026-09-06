@@ -90,6 +90,37 @@ def test_abstain_off_everywhere(tmp_path):
     assert all(o.abstain_on_fail is False for o in cfg.objectives)
 
 
+@pytest.mark.parametrize('cfg_path,scaf_name', [
+    ('config/objectives_case_b_uv_scaffold_soft.yaml', 'uv_scaffold'),
+    ('config/objectives_case_a_bee_scaffold_soft.yaml', 'bee_scaffold'),
+])
+def test_scaffold_config_all_soft_9_active(cfg_path, scaf_name):
+    from chemiker.rl.constraints_migration import hard_constraint_leakage
+    cfg = load_rl_config(cfg_path)
+    active = [o for o in cfg.objectives if not o.report_only]
+    assert cfg.constraints == [] and cfg.no_radicals is False
+    assert hard_constraint_leakage(cfg) == []
+    assert all(o.abstain_on_fail is False for o in cfg.objectives)
+    assert len(active) == 9                                  # +1 vs the non-scaffold config
+    scaf = [o for o in cfg.objectives if o.name == scaf_name]
+    assert scaf and scaf[0].source == 'scaffold' and scaf[0].scaffold_type == 'brics'
+    assert scaf[0].min_frag_atoms == 4 and scaf[0].abstain_on_fail is False
+    sa = [o for o in cfg.objectives if o.name == 'sa'][0]
+    assert sa.weight == 0.5                                  # synthesizability raised (0.2 -> 0.5)
+
+
+def test_brics_scaffold_anti_gaming():
+    # reuse the 2026-06-29 discipline: numbered BRICS dummy labels -> a bare capped fragment scores 0
+    from rdkit import Chem
+    from chemiker.rag.scaffolds import BricsScaffoldSet
+    uv = ['CCCCC(CC)COC(=O)/C=C/c1ccc(OC)cc1', 'O=C(OCC(CC)CCCC)C=Cc1ccc(OC)cc1',
+          'CC(C)(C)c1ccc(cc1)C(=O)CC(=O)c1ccc(OC)cc1']
+    bss = BricsScaffoldSet([Chem.MolFromSmiles(s) for s in uv], mode='overlap', min_frag_atoms=4)
+    assert len(bss) > 0
+    for bare in ('Clc1ccccc1', 'c1ccccc1', 'CCO', 'CCCCCCCC'):   # standalone capped fragments/molecules
+        assert bss.match(Chem.MolFromSmiles(bare)) == 0.0
+
+
 def test_chunked_generate_exact_n_and_chunking():
     # a fake model proves the report generation is CHUNKED (32) and yields EXACTLY N (patch-v2 item 1)
     from scripts.case_b_heldout_eval import _chunked_generate, CHUNK
