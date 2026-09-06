@@ -35,7 +35,8 @@ def check(model_path: str, objectives_yaml: str, manifest_out: str,
           require_endpoints=('skin', 'carcinogenicity'),
           min_coverage: float = 0.95, min_unique: float = 0.20,
           smoke_label: str = 'case_b_uv_all_soft',
-          scaffold_term: str = None, scaffolds_path: str = None) -> int:
+          scaffold_term: str = None, scaffolds_path: str = None,
+          expected_step_size: int = 32) -> int:
     """Generic all-soft matching-smoke assertion (Case B defaults: uv RAG + lcs report-only).
     Case A passes rag_term='bee', report_only=(). Enforces the SAME endpoint contract as the
     launcher (Pi blocker 5): each required endpoint must emit finite des_/raw_/abstain_/ad_ with
@@ -106,7 +107,7 @@ def check(model_path: str, objectives_yaml: str, manifest_out: str,
                f"before des/raw={before.get(f'des_{scaffold_term}')}/{before.get(f'raw_{scaffold_term}')} "
                f"after des/raw={after.get(f'des_{scaffold_term}')}/{after.get(f'raw_{scaffold_term}')}")
         if scaffolds_path:
-            rep = _scaffold_gaming_report(model, scaffolds_path)
+            rep = _scaffold_gaming_report(model, scaffolds_path, expected_step_size)
             # ONE fail-closed gate: RED unless the last-step distribution is fully finite, non-empty
             # and not flagged as gamed (missing/unreadable data -> RED).
             record('scaffold_gaming_gate_ok', rep.get('gate_ok') is True,
@@ -123,11 +124,11 @@ _GATE_FINITE = ('mean_score', 'zero_frac', 'one_frac', 'mean_sa', 'mean_mw',
                 'uniqueness', 'int_diversity', 'murcko_diversity')
 
 
-def _scaffold_gaming_report(model: Path, scaffolds_path: str) -> dict:
-    """FAIL-CLOSED gaming gate: group presentations by step, keep all-step diagnostics, apply the
-    gaming FAIL criterion to the LAST completed step, report first-vs-last. Missing/unreadable
-    presentations, no valid molecules, empty top structures or non-finite distribution values are
-    RED (gate_ok=False)."""
+def _scaffold_gaming_report(model: Path, scaffolds_path: str, expected_step_size: int = 32) -> dict:
+    """FAIL-CLOSED gaming gate: group presentations by step, track TOTAL and VALID rows per step,
+    keep all-step diagnostics, and gate on the LAST completed step. RED unless the terminal step has
+    EXACTLY `expected_step_size` presentations, terminal validity >= 0.90, non-empty top structures,
+    finite distribution values and is not flagged as gamed. Missing/unreadable presentations = RED."""
     from chemiker.rag.scaffolds import BricsScaffoldSet
     from chemiker.rl.scaffold_gaming import analyze
     frags = [ln.split('\t')[0].split()[0] for ln in Path(scaffolds_path).read_text().splitlines()
@@ -137,42 +138,60 @@ def _scaffold_gaming_report(model: Path, scaffolds_path: str) -> dict:
     pres = Path(str(model) + '.presentations.jsonl')
     if not pres.exists():
         return {'gate_ok': False, 'gate_reasons': ['presentations file missing (RED)'], 'per_step': {}}
-    by_step = {}
+    total_by_step, smiles_by_step = {}, {}
     try:
         for ln in pres.read_text().splitlines():
             ln = ln.strip()
             if not ln:
                 continue
             row = json.loads(ln)
+            st = row.get('step')
+            total_by_step[st] = total_by_step.get(st, 0) + 1     # EVERY presentation row (incl invalid)
             s = row.get('smiles')
             if s:
-                by_step.setdefault(row.get('step'), []).append(s)
+                smiles_by_step.setdefault(st, []).append(s)
     except Exception as e:
         return {'gate_ok': False, 'gate_reasons': [f'presentations unreadable: {e} (RED)'], 'per_step': {}}
-    if not by_step:
-        return {'gate_ok': False, 'gate_reasons': ['no presentations with SMILES (RED)'], 'per_step': {}}
+    if not total_by_step:
+        return {'gate_ok': False, 'gate_reasons': ['no presentations (RED)'], 'per_step': {}}
 
-    steps = sorted(k for k in by_step if k is not None)
+    steps = sorted(k for k in total_by_step if k is not None)
     if not steps:                                    # no step field -> whole set is one step
-        by_step = {0: [s for v in by_step.values() for s in v]}
+        total_by_step = {0: sum(total_by_step.values())}
+        smiles_by_step = {0: [s for v in smiles_by_step.values() for s in v]}
         steps = [0]
-    per_step = {str(st): analyze(bss, by_step[st]) for st in steps}
+
+    per_step = {}
+    for st in steps:
+        a = analyze(bss, smiles_by_step.get(st, []))
+        total = total_by_step[st]
+        nvalid = a.get('n_valid', 0)
+        per_step[str(st)] = {**a, 'total_presentations': total, 'n_valid': nvalid,
+                             'n_invalid': total - nvalid,
+                             'validity': (nvalid / total) if total else 0.0}
     last, first = per_step[str(steps[-1])], per_step[str(steps[0])]
 
     reasons = []
-    if last.get('n_valid', 0) <= 0:
-        reasons.append('last completed step has no valid molecules (RED)')
+    if last['total_presentations'] != expected_step_size:
+        reasons.append(f'terminal step has {last["total_presentations"]} presentations != '
+                       f'expected {expected_step_size} (RED)')
+    if last['validity'] < 0.90:
+        reasons.append(f'terminal validity {last["validity"]:.3f} < 0.90 (RED)')
+    if last['n_valid'] <= 0:
+        reasons.append('terminal step has no valid molecules (RED)')
     if not last.get('top_structures'):
-        reasons.append('last step has empty top structures (RED)')
+        reasons.append('terminal step has empty top structures (RED)')
     for k in _GATE_FINITE:
         v = last.get(k)
         if not (isinstance(v, (int, float)) and v == v and v not in (float('inf'), float('-inf'))):
-            reasons.append(f'non-finite {k} in last step (RED)')
+            reasons.append(f'non-finite {k} in terminal step (RED)')
     if last.get('gaming_fail'):
-        reasons.extend('last-step gaming: ' + r for r in last.get('gaming_reasons', []))
+        reasons.extend('terminal-step gaming: ' + r for r in last.get('gaming_reasons', []))
     return {
-        'gate_ok': not reasons, 'gate_reasons': reasons,
+        'gate_ok': not reasons, 'gate_reasons': reasons, 'expected_step_size': expected_step_size,
         'last_step': steps[-1], 'first_step': steps[0],
+        'terminal_counts': {'total': last['total_presentations'], 'valid': last['n_valid'],
+                            'invalid': last['n_invalid'], 'validity': last['validity']},
         'first_vs_last': {'first': {k: first.get(k) for k in _GATE_FINITE},
                           'last': {k: last.get(k) for k in _GATE_FINITE}},
         'last': last, 'per_step': per_step,
@@ -208,6 +227,8 @@ def main(argv=None):
     p.add_argument('--smoke-label', default='case_b_uv_all_soft')
     p.add_argument('--scaffold-term', default=None, help='scaffold objective name (e.g. uv_scaffold)')
     p.add_argument('--scaffolds', default=None, help='mined BRICS fragment file for the gaming report')
+    p.add_argument('--expected-step-size', type=int, default=32,
+                   help='exact terminal-step presentation count (= RL batch size)')
     args = p.parse_args(argv if argv is not None else sys.argv[1:])
     if args.no_report_only:
         report_only = []
@@ -222,7 +243,7 @@ def main(argv=None):
                  report_only=report_only, require_endpoints=endpoints,
                  min_coverage=args.min_coverage, min_unique=args.min_unique,
                  smoke_label=args.smoke_label, scaffold_term=args.scaffold_term,
-                 scaffolds_path=args.scaffolds)
+                 scaffolds_path=args.scaffolds, expected_step_size=args.expected_step_size)
 
 
 if __name__ == '__main__':

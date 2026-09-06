@@ -125,6 +125,10 @@ _FRAGS = '[16*]c1ccc([16*])cc1\n[14*]c1ccc([14*])s1\n[7*]C(C#N)C(=O)O\n'
 _DIVERSE = ['CCCCC(CC)COC(=O)/C=C/c1ccc(OC)cc1', 'O=C(O)c1ccccc1', 'c1ccc2ccccc2c1',
             'CC(=O)Oc1ccccc1C(=O)O', 'c1ccc(-c2ccccc2)cc1', 'CN1C=NC2=C1C(=O)N(C(=O)N2C)C',
             'CC(C)Cc1ccc(cc1)C(C)C(=O)O', 'O=C(OCC(CC)CCCC)c1ccccc1O']
+# 32 distinct, scaffold-diverse (8 Murcko cores), non-tiny (heavy>=10) valid molecules
+_HEALTHY32 = [ch + c for c in ('c1ccccc1', 'c1ccncc1', 'c1ccc2ccccc2c1', 'c1ccc(-c2ccccc2)cc1',
+                               'c1ccc2[nH]ccc2c1', 'c1ccc2ncccc2c1', 'c1ccc2sccc2c1', 'c1ccc2occc2c1')
+              for ch in ('CCCC', 'CCCCC', 'CCCCCC', 'CCCCCCC')]
 
 
 def _write_pres(tmp_path, rows):
@@ -143,9 +147,10 @@ def test_scaffold_gate_red_when_presentations_missing(tmp_path):
 
 
 def test_scaffold_gate_applies_to_last_step_not_diluted(tmp_path):
-    # step 0 healthy/diverse, LAST step collapses to one tiny molecule -> gate RED (not diluted)
+    # step 0 healthy, LAST step = 32 rows collapsed to one molecule -> gate RED (collapse, not diluted)
     from scripts.smoke_case_b_check import _scaffold_gaming_report
-    rows = [{'step': 0, 'smiles': s} for s in _DIVERSE] + [{'step': 1, 'smiles': 'CCO'}] * 20
+    rows = ([{'step': 0, 'smiles': s} for s in _DIVERSE * 4] +
+            [{'step': 1, 'smiles': 'CCO'}] * 32)         # 32 valid but 1 distinct -> collapse
     model, scaf = _write_pres(tmp_path, rows)
     rep = _scaffold_gaming_report(model, scaf)
     assert rep['last_step'] == 1
@@ -153,12 +158,37 @@ def test_scaffold_gate_applies_to_last_step_not_diluted(tmp_path):
     assert 'first_vs_last' in rep and rep['per_step']
 
 
+def test_scaffold_gate_red_wrong_terminal_size(tmp_path):
+    # terminal step has 20 (not 32) presentations -> RED even if diverse/valid
+    from scripts.smoke_case_b_check import _scaffold_gaming_report
+    rows = [{'step': 0, 'smiles': s} for s in _DIVERSE * 4] + [{'step': 1, 'smiles': s}
+                                                               for s in (_DIVERSE * 3)[:20]]
+    model, scaf = _write_pres(tmp_path, rows)
+    rep = _scaffold_gaming_report(model, scaf, expected_step_size=32)
+    assert rep['gate_ok'] is False and any('!= expected 32' in r for r in rep['gate_reasons'])
+
+
+def test_scaffold_gate_red_one_valid_of_32(tmp_path):
+    # terminal step = 32 presentations, only 1 valid -> terminal validity 0.03 < 0.90 -> RED
+    from scripts.smoke_case_b_check import _scaffold_gaming_report
+    rows = ([{'step': 0, 'smiles': s} for s in _DIVERSE * 4] +
+            [{'step': 1, 'smiles': _DIVERSE[0]}] + [{'step': 1, 'smiles': 'not_a_mol'}] * 31)
+    model, scaf = _write_pres(tmp_path, rows)
+    rep = _scaffold_gaming_report(model, scaf, expected_step_size=32)
+    assert rep['gate_ok'] is False
+    assert rep['terminal_counts']['total'] == 32 and rep['terminal_counts']['valid'] == 1
+    assert any('validity' in r for r in rep['gate_reasons'])
+
+
 def test_scaffold_gate_ok_on_healthy_per_step(tmp_path):
     from scripts.smoke_case_b_check import _scaffold_gaming_report
-    rows = [{'step': 0, 'smiles': s} for s in _DIVERSE] + [{'step': 1, 'smiles': s} for s in _DIVERSE]
+    assert len(_HEALTHY32) == 32
+    rows = [{'step': 0, 'smiles': s} for s in _HEALTHY32] + \
+           [{'step': 1, 'smiles': s} for s in _HEALTHY32]        # 32 distinct/step, 8 Murcko -> div 0.25
     model, scaf = _write_pres(tmp_path, rows)
-    rep = _scaffold_gaming_report(model, scaf)
+    rep = _scaffold_gaming_report(model, scaf, expected_step_size=32)
     assert rep['gate_ok'] is True and rep['gate_reasons'] == []
+    assert rep['terminal_counts'] == {'total': 32, 'valid': 32, 'invalid': 0, 'validity': 1.0}
 
 
 def test_chunked_generate_exact_n_and_chunking():

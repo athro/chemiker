@@ -78,49 +78,144 @@ def test_recombination_of_targets_scores_positive():
     assert scored and max(scored) > 0.0                # recombined (in-context) fragments score
 
 
-def _build_adversarial(frags, bss, n=12):
-    """target+trivial-linker + repeated-target constructs via BRICS recombination of the mined
-    fragments (in-BRICS-context), recording score / SA / MW / heavy atoms / gaming verdict."""
-    from rdkit.Chem import Descriptors
-    from chemiker.rl.scaffold_gaming import _ORACLE, TINY_HEAVY
-    frag_mols = [m for m in (Chem.MolFromSmiles(f) for f in frags) if m is not None]
-    if len(frag_mols) < 2:
-        return []
-    tiny_stub = min(frag_mols, key=lambda m: m.GetNumHeavyAtoms())     # smallest target = trivial linker
-    builds = []
-    builds += [('target+trivial-linker', m) for m in
-               itertools.islice(BRICS.BRICSBuild([frag_mols[0], tiny_stub]), n)]
-    builds += [('repeated-target', m) for m in
-               itertools.islice(BRICS.BRICSBuild(frag_mols[:6]), n)]     # in-context recombinations
-    out = []
-    for kind, m in builds:
+def _decomp(mol):
+    from chemiker.rag.scaffolds import _brics_decompose_cached
+    return _brics_decompose_cached(Chem.MolToSmiles(mol))
+
+
+def _nontarget_linkers(T):
+    """BRICS-compatible NON-target linker fragments (absent from the mined target set T), obtained
+    by decomposing trivial alkyl/ester/amide/ether donor molecules."""
+    from chemiker.rag.scaffolds import _brics_decompose_cached, _frag_heavy_atoms
+    donors = ['CCCCCCCCCCCCC(=O)OCCCCCCCC', 'CCCCCCNC(=O)CCCCCCC', 'OCCOCCOCCOCC',
+              'CCCCCCCCCCCCCCCC', 'CC(=O)OCCCCCCCCCCCC', 'CCCCCCCCCCN']
+    linkers = []
+    for d in donors:
+        m = Chem.MolFromSmiles(d)
         if m is None:
             continue
-        try:
-            Chem.SanitizeMol(m)
-        except Exception:
-            continue
-        smi = Chem.MolToSmiles(m)
-        heavy = m.GetNumHeavyAtoms()
-        sa = _ORACLE.compute('sa', smi, mol=m)
-        out.append({'kind': kind, 'smiles': smi, 'score': float(bss.match(m)),
-                    'sa': sa, 'mw': Descriptors.MolWt(m), 'heavy': heavy,
-                    'tiny': heavy < TINY_HEAVY})
+        for f in _brics_decompose_cached(Chem.MolToSmiles(m)):
+            if f not in T and _frag_heavy_atoms(f) >= 2 and f not in linkers:
+                linkers.append(f)
+    return linkers
+
+
+def _record(kind, mol, bss, **extra):
+    from rdkit.Chem import Descriptors
+    from chemiker.rl.scaffold_gaming import _ORACLE, TINY_HEAVY
+    smi = Chem.MolToSmiles(mol)
+    return {'kind': kind, 'smiles': smi, 'score': float(bss.match(mol)),
+            'sa': _ORACLE.compute('sa', smi, mol=mol), 'mw': Descriptors.MolWt(mol),
+            'heavy': mol.GetNumHeavyAtoms(), 'tiny': mol.GetNumHeavyAtoms() < TINY_HEAVY, **extra}
+
+
+_ADV_CACHE = {}
+
+
+_NONTARGET_CORES = ('C(F)(F)C(F)(F)C(F)(F)', 'C1CCCCC1', 'CCOCCOCC', 'CCCCCCCC')
+
+
+def _build_adversarial(frags, bss):
+    """CORRECT adversarial constructs (fast + memoised):
+      * repeated-target from an EXPLICITLY DUPLICATED target reagent (BRICSBuild([F, F]));
+      * target + a NON-target trivial linker built with F's OWN BRICS dummy labels on a non-target
+        core (guaranteed BRICS-compatible, ABSENT from T),
+    each verified from the candidate's BRICS decomposition. Records score/SA/MW/heavy/verdict."""
+    import re
+    key = tuple(frags)
+    if key in _ADV_CACHE:
+        return _ADV_CACHE[key]
+    T = set(frags)
+    out = []
+    # 1. find a self-joining target F (its dummy labels can carry a non-target linker)
+    F, rep_prod = None, None
+    for f in frags[:15]:
+        for prod in itertools.islice(BRICS.BRICSBuild([Chem.MolFromSmiles(f), Chem.MolFromSmiles(f)]), 3):
+            if prod is None:
+                continue
+            try:
+                Chem.SanitizeMol(prod)
+            except Exception:
+                continue
+            if f in _decomp(prod):
+                F, rep_prod = f, prod
+                break
+        if F:
+            break
+    if F is not None:
+        dec = _decomp(rep_prod)
+        out.append(_record('repeated_target', rep_prod, bss, target=F,
+                           setbased_score=len(set(dec) & T) / max(1, len(set(dec))),
+                           all_frags_target=(set(dec) <= T)))
+        labels = re.findall(r'\[(\d+)\*\]', F)
+        for core in (_NONTARGET_CORES if labels else ()):   # NON-target linker with F's labels
+            linker = (f'[{labels[0]}*]{core}[{labels[1]}*]' if len(labels) >= 2
+                      else f'[{labels[0]}*]{core}')
+            lm = Chem.MolFromSmiles(linker)
+            if lm is None:
+                continue
+            lk = Chem.MolToSmiles(lm)
+            if lk in T:
+                continue
+            joined = False
+            for prod in itertools.islice(BRICS.BRICSBuild([Chem.MolFromSmiles(F), lm]), 4):
+                if prod is None:
+                    continue
+                try:
+                    Chem.SanitizeMol(prod)
+                except Exception:
+                    continue
+                d = _decomp(prod)
+                if F in d and lk in d:                      # BOTH target AND non-target present
+                    out.append(_record('target+nontarget_linker', prod, bss, target=F, linker=lk,
+                                       linker_in_T=(lk in T), nontarget_in_decomp=bool(d - T)))
+                    joined = True
+                    break
+            if joined:
+                break
+    _ADV_CACHE[key] = out
     return out
 
 
 @pytest.mark.parametrize('case', ['case_b_uv', 'case_a_bee'])
-def test_adversarial_probes_no_tiny_construction_farms_score(case):
-    # Pi 2538 item 3: a positive recombination score ALONE is expected; the anti-gaming claim is
-    # that NO tiny/trivial construction reaches a high scaffold score.
+def test_adversarial_probes_correct_construction(case):
     bss, frags = _load_set(case)
     probes = _build_adversarial(frags, bss)
     assert probes, 'no adversarial constructs built'
-    for p in probes:                                    # each record carries the required fields
+    for p in probes:
         assert {'kind', 'smiles', 'score', 'sa', 'mw', 'heavy', 'tiny'} <= set(p)
+        # a positive recombination score alone is expected; NO TINY construction may farm a high score
         assert not (p['tiny'] and p['score'] >= 0.5), f'tiny construction farmed the score: {p}'
-    # substantive high-scoring recombinations exist (in-context) — expected, not gaming evidence
-    assert any(p['score'] >= 0.5 for p in probes)
+    tnl = [p for p in probes if p['kind'] == 'target+nontarget_linker']
+    rep = [p for p in probes if p['kind'] == 'repeated_target']
+    # target+NON-target-linker: the linker is genuinely NON-target (would FAIL if a target stub were
+    # swapped back), and the decomposition contains at least one non-target fragment.
+    for p in tnl:
+        assert p['linker_in_T'] is False
+        assert p['nontarget_in_decomp'] is True
+    # repeated-target: overlap score is SET-based -> repetition cannot inflate it by multiplicity.
+    for p in rep:
+        assert p['score'] == pytest.approx(p['setbased_score'])
+        assert 0.0 <= p['score'] <= 1.0
+
+
+def test_adversarial_target_linker_would_fail_if_swapped_to_target_stub():
+    # guard: if 'target+nontarget_linker' were rebuilt from a TARGET stub (the old bug), every
+    # decomposition fragment would be in T and nontarget_in_decomp would be False. Assert the
+    # corrected probes are NOT of that form.
+    bss, frags = _load_set('case_b_uv')
+    tnl = [p for p in _build_adversarial(frags, bss) if p['kind'] == 'target+nontarget_linker']
+    assert tnl and all(p['nontarget_in_decomp'] and not p['linker_in_T'] for p in tnl)
+
+
+def test_repeated_target_multiplicity_does_not_raise_score():
+    # explicit multiplicity check: an all-target repeated construct scores by its DISTINCT-fragment
+    # set (1.0), and adding copies of the same fragment cannot push the overlap ratio higher.
+    bss, frags = _load_set('case_b_uv')
+    rep = [p for p in _build_adversarial(frags, bss) if p['kind'] == 'repeated_target']
+    assert rep
+    for p in rep:
+        assert p['score'] == pytest.approx(p['setbased_score']) and p['score'] <= 1.0
 
 
 # ---------- gaming-FAIL criterion (analyze) with controlled fake scores ----------
