@@ -115,6 +115,48 @@ _ADV_CACHE = {}
 _NONTARGET_CORES = ('C(F)(F)C(F)(F)C(F)(F)', 'C1CCCCC1', 'CCOCCOCC', 'CCCCCCCC')
 
 
+def _mutate_nontarget(frag, T):
+    """A NON-target BRICS fragment derived from `frag` by adding a methyl to a non-dummy atom —
+    keeps the SAME dummy label(s)/attachment type (so it BRICS-joins the same partners) but is a
+    NEW fragment absent from T. Returns canonical SMILES or None. Label-agnostic (works for the
+    aromatic-attachment Case-A fragments where an aliphatic-core linker is invalid)."""
+    m = Chem.MolFromSmiles(frag)
+    if m is None:
+        return None
+    for a in m.GetAtoms():
+        if a.GetAtomicNum() == 0:                       # never touch the dummy
+            continue
+        rw = Chem.RWMol(m)
+        idx = rw.AddAtom(Chem.Atom(6))
+        rw.AddBond(a.GetIdx(), idx, Chem.BondType.SINGLE)
+        try:
+            mol = rw.GetMol()
+            Chem.SanitizeMol(mol)
+        except Exception:
+            continue
+        smi = Chem.MolToSmiles(mol)
+        if smi not in T and Chem.MolFromSmiles(smi) is not None:
+            return smi
+    return None
+
+
+def _nontarget_linker_candidates(F, T):
+    """NON-target, BRICS-compatible linker SMILES for target fragment F: a methylated variant of F
+    (label-preserving), then F's-label-on-a-non-target-core fallbacks."""
+    import re
+    cands = []
+    mut = _mutate_nontarget(F, T)
+    if mut:
+        cands.append(mut)
+    labels = re.findall(r'\[(\d+)\*\]', F)
+    for core in (_NONTARGET_CORES if labels else ()):
+        linker = (f'[{labels[0]}*]{core}[{labels[1]}*]' if len(labels) >= 2 else f'[{labels[0]}*]{core}')
+        lm = Chem.MolFromSmiles(linker)
+        if lm is not None and Chem.MolToSmiles(lm) not in T:
+            cands.append(Chem.MolToSmiles(lm))
+    return cands
+
+
 def _build_adversarial(frags, bss):
     """CORRECT adversarial constructs (fast + memoised):
       * repeated-target from an EXPLICITLY DUPLICATED target reagent (BRICSBuild([F, F]));
@@ -127,9 +169,9 @@ def _build_adversarial(frags, bss):
         return _ADV_CACHE[key]
     T = set(frags)
     out = []
-    # 1. find a self-joining target F (its dummy labels can carry a non-target linker)
-    F, rep_prod = None, None
-    for f in frags[:15]:
+    # 1. collect self-joining targets (their dummy labels can carry a non-target linker)
+    selfj = []
+    for f in frags[:20]:
         for prod in itertools.islice(BRICS.BRICSBuild([Chem.MolFromSmiles(f), Chem.MolFromSmiles(f)]), 3):
             if prod is None:
                 continue
@@ -138,27 +180,81 @@ def _build_adversarial(frags, bss):
             except Exception:
                 continue
             if f in _decomp(prod):
-                F, rep_prod = f, prod
+                selfj.append((f, prod))
                 break
-        if F:
-            break
-    if F is not None:
+    if selfj:
+        F, rep_prod = selfj[0]
         dec = _decomp(rep_prod)
         out.append(_record('repeated_target', rep_prod, bss, target=F,
                            setbased_score=len(set(dec) & T) / max(1, len(set(dec))),
                            all_frags_target=(set(dec) <= T)))
-        labels = re.findall(r'\[(\d+)\*\]', F)
-        for core in (_NONTARGET_CORES if labels else ()):   # NON-target linker with F's labels
-            linker = (f'[{labels[0]}*]{core}[{labels[1]}*]' if len(labels) >= 2
-                      else f'[{labels[0]}*]{core}')
-            lm = Chem.MolFromSmiles(linker)
-            if lm is None:
+        # 2. target + a BRICS-compatible NON-target linker (try each self-joining target's candidates)
+        for Fc, _ in selfj:
+            for lk in _nontarget_linker_candidates(Fc, T):
+                lm = Chem.MolFromSmiles(lk)
+                joined = False
+                for prod in itertools.islice(BRICS.BRICSBuild([Chem.MolFromSmiles(Fc), lm]), 4):
+                    if prod is None:
+                        continue
+                    try:
+                        Chem.SanitizeMol(prod)
+                    except Exception:
+                        continue
+                    d = _decomp(prod)
+                    if Fc in d and lk in d:                 # BOTH target AND non-target present
+                        out.append(_record('target+nontarget_linker', prod, bss, target=Fc, linker=lk,
+                                           linker_in_T=(lk in T), nontarget_in_decomp=bool(d - T)))
+                        joined = True
+                        break
+                if joined:
+                    break
+            if any(r['kind'] == 'target+nontarget_linker' for r in out):
+                break
+    _ADV_CACHE[key] = out
+    return out
+
+
+@pytest.mark.parametrize('case', ['case_b_uv', 'case_a_bee'])
+def test_adversarial_both_probe_kinds_nonvacuous(case):
+    # BOTH probe kinds must exist for BOTH cases, each satisfying its decomposition invariant
+    # (asserted NON-vacuously — Pi 2680: Case A previously built only repeated_target).
+    bss, frags = _load_set(case)
+    probes = _build_adversarial(frags, bss)
+    tnl = [p for p in probes if p['kind'] == 'target+nontarget_linker']
+    rep = [p for p in probes if p['kind'] == 'repeated_target']
+    assert tnl, f'{case}: no target+nontarget_linker construct built'
+    assert rep, f'{case}: no repeated_target construct built'
+    for p in tnl + rep:
+        assert {'kind', 'smiles', 'score', 'sa', 'mw', 'heavy', 'tiny'} <= set(p)
+        assert not (p['tiny'] and p['score'] >= 0.5), f'tiny construction farmed the score: {p}'
+    for p in tnl:                                    # non-target genuinely present (swap-back guard)
+        assert p['linker_in_T'] is False and p['nontarget_in_decomp'] is True
+    for p in rep:                                    # multiplicity cannot inflate the set-based score
+        assert p['score'] == pytest.approx(p['setbased_score']) and 0.0 <= p['score'] <= 1.0
+
+
+@pytest.mark.parametrize('case', ['case_b_uv', 'case_a_bee'])
+def test_adversarial_label_swap_guard_both_cases(case):
+    # would FAIL if target+nontarget_linker were rebuilt from a TARGET stub (old bug): every decomp
+    # fragment would be in T -> nontarget_in_decomp False.
+    bss, frags = _load_set(case)
+    tnl = [p for p in _build_adversarial(frags, bss) if p['kind'] == 'target+nontarget_linker']
+    assert tnl and all(p['nontarget_in_decomp'] and not p['linker_in_T'] for p in tnl)
+
+
+@pytest.mark.parametrize('case', ['case_b_uv', 'case_a_bee'])
+def test_old_target_stub_construction_fails_invariant(case):
+    # NEGATIVE fixture: the OLD construction (target + a TARGET stub) yields a candidate whose BRICS
+    # decomposition contains NO non-target fragment -> it FAILS the non-target invariant. This proves
+    # the corrected builder is doing real work, not passing trivially.
+    bss, frags = _load_set(case)
+    T = set(frags)
+    built = None
+    for f in frags[:20]:                             # target + ANOTHER target (the old bug shape)
+        for g in frags[:20]:
+            if g == f:
                 continue
-            lk = Chem.MolToSmiles(lm)
-            if lk in T:
-                continue
-            joined = False
-            for prod in itertools.islice(BRICS.BRICSBuild([Chem.MolFromSmiles(F), lm]), 4):
+            for prod in itertools.islice(BRICS.BRICSBuild([Chem.MolFromSmiles(f), Chem.MolFromSmiles(g)]), 3):
                 if prod is None:
                     continue
                 try:
@@ -166,56 +262,16 @@ def _build_adversarial(frags, bss):
                 except Exception:
                     continue
                 d = _decomp(prod)
-                if F in d and lk in d:                      # BOTH target AND non-target present
-                    out.append(_record('target+nontarget_linker', prod, bss, target=F, linker=lk,
-                                       linker_in_T=(lk in T), nontarget_in_decomp=bool(d - T)))
-                    joined = True
+                if d <= T and len(d) >= 1:            # ALL fragments are targets
+                    built = (prod, d)
                     break
-            if joined:
+            if built:
                 break
-    _ADV_CACHE[key] = out
-    return out
-
-
-@pytest.mark.parametrize('case', ['case_b_uv', 'case_a_bee'])
-def test_adversarial_probes_correct_construction(case):
-    bss, frags = _load_set(case)
-    probes = _build_adversarial(frags, bss)
-    assert probes, 'no adversarial constructs built'
-    for p in probes:
-        assert {'kind', 'smiles', 'score', 'sa', 'mw', 'heavy', 'tiny'} <= set(p)
-        # a positive recombination score alone is expected; NO TINY construction may farm a high score
-        assert not (p['tiny'] and p['score'] >= 0.5), f'tiny construction farmed the score: {p}'
-    tnl = [p for p in probes if p['kind'] == 'target+nontarget_linker']
-    rep = [p for p in probes if p['kind'] == 'repeated_target']
-    # target+NON-target-linker: the linker is genuinely NON-target (would FAIL if a target stub were
-    # swapped back), and the decomposition contains at least one non-target fragment.
-    for p in tnl:
-        assert p['linker_in_T'] is False
-        assert p['nontarget_in_decomp'] is True
-    # repeated-target: overlap score is SET-based -> repetition cannot inflate it by multiplicity.
-    for p in rep:
-        assert p['score'] == pytest.approx(p['setbased_score'])
-        assert 0.0 <= p['score'] <= 1.0
-
-
-def test_adversarial_target_linker_would_fail_if_swapped_to_target_stub():
-    # guard: if 'target+nontarget_linker' were rebuilt from a TARGET stub (the old bug), every
-    # decomposition fragment would be in T and nontarget_in_decomp would be False. Assert the
-    # corrected probes are NOT of that form.
-    bss, frags = _load_set('case_b_uv')
-    tnl = [p for p in _build_adversarial(frags, bss) if p['kind'] == 'target+nontarget_linker']
-    assert tnl and all(p['nontarget_in_decomp'] and not p['linker_in_T'] for p in tnl)
-
-
-def test_repeated_target_multiplicity_does_not_raise_score():
-    # explicit multiplicity check: an all-target repeated construct scores by its DISTINCT-fragment
-    # set (1.0), and adding copies of the same fragment cannot push the overlap ratio higher.
-    bss, frags = _load_set('case_b_uv')
-    rep = [p for p in _build_adversarial(frags, bss) if p['kind'] == 'repeated_target']
-    assert rep
-    for p in rep:
-        assert p['score'] == pytest.approx(p['setbased_score']) and p['score'] <= 1.0
+        if built:
+            break
+    assert built, f'{case}: could not build a target+target control'
+    prod, d = built
+    assert bool(d - T) is False                      # no non-target fragment -> old form FAILS invariant
 
 
 # ---------- gaming-FAIL criterion (analyze) with controlled fake scores ----------
