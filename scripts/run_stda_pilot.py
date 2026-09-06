@@ -26,6 +26,8 @@ import sys
 import time
 from pathlib import Path
 
+from loguru import logger
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 DEFAULT_FROZEN = 'data/RAG/UV_filters/stda_pilot_frozen_v1.smi'
@@ -121,7 +123,8 @@ def _run_one(args):
         for sg in params.get('sensitivity_sigmas', ()):
             a = aggregate_species([dict(s) for s in res.get('species', [])], sg)  # copies (no mutate)
             sens[str(sg)] = {k: a.get(k) for k in
-                             ('uva_uvb_ratio', 'f_weighted_mean_nm', 'sum_f_above_340', 'lambda_c_nm')}
+                             ('uva_integral', 'uvb_integral', 'uva_uvb_ratio', 'f_weighted_mean_nm',
+                              'absorbance_weighted_mean_nm', 'sum_f_above_340', 'lambda_c_nm')}
         res['sigma_sensitivity'] = sens
     except StdaError as e:
         res = {'input_smiles': smi, 'species': [], 'n_species_attempted': 0,
@@ -313,6 +316,7 @@ def run_pilot(frozen_list, out_dir, *, n_conformers=3, max_tautomers=4, sigma_ev
     agg = [{'name': r['name'], 'uva_integral': r.get('uva_integral'),
             'uvb_integral': r.get('uvb_integral'), 'uva_uvb_ratio': r.get('uva_uvb_ratio'),
             'f_weighted_mean_nm': r.get('f_weighted_mean_nm'),
+            'absorbance_weighted_mean_nm': r.get('absorbance_weighted_mean_nm'),
             'sum_f_above_340': r.get('sum_f_above_340'), 'lambda_c_nm': r.get('lambda_c_nm'),
             'lambda_max_nm': r.get('lambda_max_nm'), 'sigma_sensitivity': r.get('sigma_sensitivity'),
             'n_species_converged': r.get('n_species_converged'),

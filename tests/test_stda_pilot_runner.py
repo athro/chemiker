@@ -51,7 +51,8 @@ def _fake_runner(args):
     return {'input_smiles': smi, 'name': name, 'n_species_attempted': 2,
             'n_species_converged': conv, 'partial_failure': conv == 1,
             'uva_integral': 2.0, 'uvb_integral': 1.0, 'uva_uvb_ratio': 2.0,
-            'f_weighted_mean_nm': 345.0, 'sum_f_above_340': 0.8,
+            'f_weighted_mean_nm': 345.0, 'absorbance_weighted_mean_nm': 312.0,
+            'sum_f_above_340': 0.8,
             'lambda_c_nm': 360.0, 'lambda_max_nm': 350.0,
             'sigma_sensitivity': {'0.2': {'uva_uvb_ratio': 1.9}, '0.4': {'uva_uvb_ratio': 2.1}},
             'species': [{'timings': {'xtb_opt': 2.5, 'xtb4stda': 0.2, 'stda': 0.5}}]}
@@ -185,3 +186,32 @@ def test_thermal_mid_run_abort(tmp_path):
 def test_max_cpu_temp_reader_returns_float_or_none():
     t = R._max_cpu_temp_c()
     assert t is None or isinstance(t, float)
+
+
+def test_thermal_warm_then_cool_pauses_then_resumes(tmp_path):
+    # Pi Gate-3: warm (pause_temp_c < T <= max_temp_c) must PAUSE (logging must be DEFINED, not
+    # crash on an undefined logger) then RESUME when it cools -> the run COMPLETES.
+    import json
+    calls = {'n': 0}
+
+    def _reader():
+        calls['n'] += 1
+        return 87.0 if calls['n'] == 2 else 50.0     # startup cool; warm once (pause); then cool
+    out = tmp_path / 'p'
+    man = R.run_pilot(_mini_frozen(tmp_path), str(out), workers=1, runner=_fake_runner,
+                      temp_reader=_reader, max_temp_c=90.0, pause_temp_c=85.0, pause_seconds=0.01)
+    assert man['status'] == 'COMPLETE'               # paused (logger.warning fired) then resumed
+    assert calls['n'] >= 3                            # startup + warm + cool = the pause loop ran
+    assert man['n_completed'] == 3
+
+
+def test_aggregate_carries_absorbance_weighted_mean(tmp_path):
+    # Pi Gate-3 item 1: absorbance_weighted_mean_nm added to aggregate.json (discrete f_weighted kept)
+    import json
+    out = tmp_path / 'p'
+    R.run_pilot(_mini_frozen(tmp_path), str(out), workers=1, runner=_fake_runner)
+    agg = json.loads((out / 'aggregate.json').read_text())
+    assert all('absorbance_weighted_mean_nm' in row for row in agg)
+    assert agg[0]['absorbance_weighted_mean_nm'] == 312.0
+    assert 'f_weighted_mean_nm' in agg[0]            # discrete metric kept
+    assert 'uva_integral' in agg[0] and 'uvb_integral' in agg[0]
