@@ -121,6 +121,46 @@ def test_brics_scaffold_anti_gaming():
         assert bss.match(Chem.MolFromSmiles(bare)) == 0.0
 
 
+_FRAGS = '[16*]c1ccc([16*])cc1\n[14*]c1ccc([14*])s1\n[7*]C(C#N)C(=O)O\n'
+_DIVERSE = ['CCCCC(CC)COC(=O)/C=C/c1ccc(OC)cc1', 'O=C(O)c1ccccc1', 'c1ccc2ccccc2c1',
+            'CC(=O)Oc1ccccc1C(=O)O', 'c1ccc(-c2ccccc2)cc1', 'CN1C=NC2=C1C(=O)N(C(=O)N2C)C',
+            'CC(C)Cc1ccc(cc1)C(C)C(=O)O', 'O=C(OCC(CC)CCCC)c1ccccc1O']
+
+
+def _write_pres(tmp_path, rows):
+    model = tmp_path / 'm.pt'
+    (tmp_path / 'm.pt.presentations.jsonl').write_text('\n'.join(json.dumps(r) for r in rows) + '\n')
+    scaf = tmp_path / 's.smi'
+    scaf.write_text(_FRAGS)
+    return model, str(scaf)
+
+
+def test_scaffold_gate_red_when_presentations_missing(tmp_path):
+    from scripts.smoke_case_b_check import _scaffold_gaming_report
+    scaf = tmp_path / 's.smi'; scaf.write_text(_FRAGS)
+    rep = _scaffold_gaming_report(tmp_path / 'nomodel.pt', str(scaf))    # no presentations file
+    assert rep['gate_ok'] is False and any('missing' in r for r in rep['gate_reasons'])
+
+
+def test_scaffold_gate_applies_to_last_step_not_diluted(tmp_path):
+    # step 0 healthy/diverse, LAST step collapses to one tiny molecule -> gate RED (not diluted)
+    from scripts.smoke_case_b_check import _scaffold_gaming_report
+    rows = [{'step': 0, 'smiles': s} for s in _DIVERSE] + [{'step': 1, 'smiles': 'CCO'}] * 20
+    model, scaf = _write_pres(tmp_path, rows)
+    rep = _scaffold_gaming_report(model, scaf)
+    assert rep['last_step'] == 1
+    assert rep['gate_ok'] is False                      # last-step collapse caught
+    assert 'first_vs_last' in rep and rep['per_step']
+
+
+def test_scaffold_gate_ok_on_healthy_per_step(tmp_path):
+    from scripts.smoke_case_b_check import _scaffold_gaming_report
+    rows = [{'step': 0, 'smiles': s} for s in _DIVERSE] + [{'step': 1, 'smiles': s} for s in _DIVERSE]
+    model, scaf = _write_pres(tmp_path, rows)
+    rep = _scaffold_gaming_report(model, scaf)
+    assert rep['gate_ok'] is True and rep['gate_reasons'] == []
+
+
 def test_chunked_generate_exact_n_and_chunking():
     # a fake model proves the report generation is CHUNKED (32) and yields EXACTLY N (patch-v2 item 1)
     from scripts.case_b_heldout_eval import _chunked_generate, CHUNK

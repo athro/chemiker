@@ -96,51 +96,87 @@ def check(model_path: str, objectives_yaml: str, manifest_out: str,
            and after['unique_frac'] >= min_unique, f"unique_frac={after.get('unique_frac')} (min {min_unique})")
     record('int_diversity_present', _finite(after.get('int_diversity')),
            f"int_diversity={after.get('int_diversity')}")
-    # --- SCAFFOLD arm (Pi Gate-1 item 1.2/1.3): raw_/des_ + before/after + gaming distribution ---
+    # --- SCAFFOLD arm anti-gaming smoke gate (Pi 2538): FAIL-CLOSED + per-step + last-step ---
     if scaffold_term:
         before = man.get('before_eval') or {}
-        record(f'{scaffold_term}_raw_des_finite',
-               _finite(after.get(f'des_{scaffold_term}')) and _finite(after.get(f'raw_{scaffold_term}')),
-               f"des={after.get(f'des_{scaffold_term}')} raw={after.get(f'raw_{scaffold_term}')}")
-        record(f'{scaffold_term}_before_after',
-               _finite(before.get(f'des_{scaffold_term}')) and _finite(after.get(f'des_{scaffold_term}')),
-               f"before={before.get(f'des_{scaffold_term}')} after={after.get(f'des_{scaffold_term}')}")
+        # require finite des_ AND raw_ scaffold in BOTH before and after evals (item 2)
+        record(f'{scaffold_term}_before_after_finite',
+               all(_finite(d.get(f'{p}_{scaffold_term}'))
+                   for d in (before, after) for p in ('des', 'raw')),
+               f"before des/raw={before.get(f'des_{scaffold_term}')}/{before.get(f'raw_{scaffold_term}')} "
+               f"after des/raw={after.get(f'des_{scaffold_term}')}/{after.get(f'raw_{scaffold_term}')}")
         if scaffolds_path:
             rep = _scaffold_gaming_report(model, scaffolds_path)
-            record('scaffold_no_gaming', rep.get('gaming_fail') is False,
-                   f"reasons={rep.get('gaming_reasons')}")
-            record('scaffold_distribution_emitted',
-                   all(k in rep for k in ('zero_frac', 'one_frac', 'corr_score_sa', 'corr_score_mw')),
-                   f"zero={rep.get('zero_frac')} one={rep.get('one_frac')} "
-                   f"corr_sa={rep.get('corr_score_sa')} corr_mw={rep.get('corr_score_mw')} "
-                   f"uniq={rep.get('uniqueness')} murcko={rep.get('murcko_diversity')}")
-            # preserve top-scoring structures + full distribution for review
+            # ONE fail-closed gate: RED unless the last-step distribution is fully finite, non-empty
+            # and not flagged as gamed (missing/unreadable data -> RED).
+            record('scaffold_gaming_gate_ok', rep.get('gate_ok') is True,
+                   f"reasons={rep.get('gate_reasons')} last_step={rep.get('last_step')}")
+            # preserve top structures + full per-step / first-vs-last distributions for review
             Path(manifest_out + '.scaffold_gaming.json').write_text(json.dumps(rep, indent=2, default=str))
     record('ckpt_or_model_written', ckpt.exists() or model.exists(),
            f'ckpt={ckpt.exists()} model={model.exists()}')
     return _emit(manifest_out, checks, model_path, smoke_label)
 
 
+# metrics that MUST be finite for the gate to pass (correlations may be null when a variable is constant)
+_GATE_FINITE = ('mean_score', 'zero_frac', 'one_frac', 'mean_sa', 'mean_mw',
+                'uniqueness', 'int_diversity', 'murcko_diversity')
+
+
 def _scaffold_gaming_report(model: Path, scaffolds_path: str) -> dict:
-    """Score the generated presentations against the mined fragment set -> gaming distribution."""
+    """FAIL-CLOSED gaming gate: group presentations by step, keep all-step diagnostics, apply the
+    gaming FAIL criterion to the LAST completed step, report first-vs-last. Missing/unreadable
+    presentations, no valid molecules, empty top structures or non-finite distribution values are
+    RED (gate_ok=False)."""
     from chemiker.rag.scaffolds import BricsScaffoldSet
     from chemiker.rl.scaffold_gaming import analyze
     frags = [ln.split('\t')[0].split()[0] for ln in Path(scaffolds_path).read_text().splitlines()
              if ln.strip() and not ln.startswith('#')]
     bss = BricsScaffoldSet.from_scaffolds(frags, mode='overlap', min_frag_atoms=4)
+
     pres = Path(str(model) + '.presentations.jsonl')
-    smis = []
-    if pres.exists():
+    if not pres.exists():
+        return {'gate_ok': False, 'gate_reasons': ['presentations file missing (RED)'], 'per_step': {}}
+    by_step = {}
+    try:
         for ln in pres.read_text().splitlines():
             ln = ln.strip()
-            if ln:
-                try:
-                    smis.append(json.loads(ln).get('smiles'))
-                except Exception:
-                    pass
-    return analyze(bss, [s for s in smis if s]) if smis else {
-        'gaming_fail': False, 'gaming_reasons': ['no presentations to analyse'],
-        'zero_frac': None, 'one_frac': None, 'corr_score_sa': None, 'corr_score_mw': None}
+            if not ln:
+                continue
+            row = json.loads(ln)
+            s = row.get('smiles')
+            if s:
+                by_step.setdefault(row.get('step'), []).append(s)
+    except Exception as e:
+        return {'gate_ok': False, 'gate_reasons': [f'presentations unreadable: {e} (RED)'], 'per_step': {}}
+    if not by_step:
+        return {'gate_ok': False, 'gate_reasons': ['no presentations with SMILES (RED)'], 'per_step': {}}
+
+    steps = sorted(k for k in by_step if k is not None)
+    if not steps:                                    # no step field -> whole set is one step
+        by_step = {0: [s for v in by_step.values() for s in v]}
+        steps = [0]
+    per_step = {str(st): analyze(bss, by_step[st]) for st in steps}
+    last, first = per_step[str(steps[-1])], per_step[str(steps[0])]
+
+    reasons = []
+    if last.get('n_valid', 0) <= 0:
+        reasons.append('last completed step has no valid molecules (RED)')
+    if not last.get('top_structures'):
+        reasons.append('last step has empty top structures (RED)')
+    for k in _GATE_FINITE:
+        v = last.get(k)
+        if not (isinstance(v, (int, float)) and v == v and v not in (float('inf'), float('-inf'))):
+            reasons.append(f'non-finite {k} in last step (RED)')
+    if last.get('gaming_fail'):
+        reasons.extend('last-step gaming: ' + r for r in last.get('gaming_reasons', []))
+    return {
+        'gate_ok': not reasons, 'gate_reasons': reasons,
+        'last_step': steps[-1], 'first_step': steps[0],
+        'first_vs_last': {'first': {k: first.get(k) for k in _GATE_FINITE},
+                          'last': {k: last.get(k) for k in _GATE_FINITE}},
+        'last': last, 'per_step': per_step,
+    }
 
 
 def _emit(manifest_out: str, checks: dict, model_path: str, smoke_label: str) -> int:

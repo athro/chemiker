@@ -78,6 +78,51 @@ def test_recombination_of_targets_scores_positive():
     assert scored and max(scored) > 0.0                # recombined (in-context) fragments score
 
 
+def _build_adversarial(frags, bss, n=12):
+    """target+trivial-linker + repeated-target constructs via BRICS recombination of the mined
+    fragments (in-BRICS-context), recording score / SA / MW / heavy atoms / gaming verdict."""
+    from rdkit.Chem import Descriptors
+    from chemiker.rl.scaffold_gaming import _ORACLE, TINY_HEAVY
+    frag_mols = [m for m in (Chem.MolFromSmiles(f) for f in frags) if m is not None]
+    if len(frag_mols) < 2:
+        return []
+    tiny_stub = min(frag_mols, key=lambda m: m.GetNumHeavyAtoms())     # smallest target = trivial linker
+    builds = []
+    builds += [('target+trivial-linker', m) for m in
+               itertools.islice(BRICS.BRICSBuild([frag_mols[0], tiny_stub]), n)]
+    builds += [('repeated-target', m) for m in
+               itertools.islice(BRICS.BRICSBuild(frag_mols[:6]), n)]     # in-context recombinations
+    out = []
+    for kind, m in builds:
+        if m is None:
+            continue
+        try:
+            Chem.SanitizeMol(m)
+        except Exception:
+            continue
+        smi = Chem.MolToSmiles(m)
+        heavy = m.GetNumHeavyAtoms()
+        sa = _ORACLE.compute('sa', smi, mol=m)
+        out.append({'kind': kind, 'smiles': smi, 'score': float(bss.match(m)),
+                    'sa': sa, 'mw': Descriptors.MolWt(m), 'heavy': heavy,
+                    'tiny': heavy < TINY_HEAVY})
+    return out
+
+
+@pytest.mark.parametrize('case', ['case_b_uv', 'case_a_bee'])
+def test_adversarial_probes_no_tiny_construction_farms_score(case):
+    # Pi 2538 item 3: a positive recombination score ALONE is expected; the anti-gaming claim is
+    # that NO tiny/trivial construction reaches a high scaffold score.
+    bss, frags = _load_set(case)
+    probes = _build_adversarial(frags, bss)
+    assert probes, 'no adversarial constructs built'
+    for p in probes:                                    # each record carries the required fields
+        assert {'kind', 'smiles', 'score', 'sa', 'mw', 'heavy', 'tiny'} <= set(p)
+        assert not (p['tiny'] and p['score'] >= 0.5), f'tiny construction farmed the score: {p}'
+    # substantive high-scoring recombinations exist (in-context) — expected, not gaming evidence
+    assert any(p['score'] >= 0.5 for p in probes)
+
+
 # ---------- gaming-FAIL criterion (analyze) with controlled fake scores ----------
 class _TinyHighScorer:
     """Fake scaffold set: any molecule with < 10 heavy atoms scores 1.0 (models a gamed arm)."""
