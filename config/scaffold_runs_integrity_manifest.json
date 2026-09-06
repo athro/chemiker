@@ -1,0 +1,1701 @@
+{
+  "manifest": "scaffold_runs_integrity",
+  "note": "Pi 3108 integrity closure for the two PUBLISHED scaffold runs. READ-ONLY: no rerun, no regeneration, no republish. Hashes/metrics collected from the on-disk titan artifacts; PUBLISHED-vs-artifact SHA re-verified per file. Gate-2 = PASS-WITH-LIMITATIONS.",
+  "generated": "read-only, no rerun/regeneration/republish",
+  "commit": "d19750f5b22f965e4ca14b94fadb62c1bc97a472",
+  "tree": "a2574dd1a0face851fb8160fe48d7bd2d9fed42a",
+  "cases": {
+    "case_b": {
+      "tag": "case_b_scaffold_authorized",
+      "published_dir": "/home/karwath/dev_new/chemiker/checkpoints/case_b_scaffold",
+      "published_model": "/home/karwath/dev_new/chemiker/checkpoints/case_b_scaffold/rl_uv_scaffold.pt",
+      "attempt_dir": "/data/chemiker/data/case_b_scaffold/attempts/attempt_TnuH9K4Y",
+      "gpu": 0,
+      "commit": "d19750f5b22f965e4ca14b94fadb62c1bc97a472",
+      "tag_commit": "d19750f5b22f965e4ca14b94fadb62c1bc97a472",
+      "sha256": {
+        "model_pt": "a0c8b509e7662641f7379677ff469d26a3b05172ea56243bd7d65bca0b2a29c6",
+        "vocab_json": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+        "complete_json": "05f9fc6cf2891e44b87fcc43cebfa50be4d930127f44d3c01f849aec925c8611",
+        "published_json": "6058c4afbf594d6cb072752867f4af6b726988249b5f7a1f34a78fa66695b464",
+        "launch_manifest_json": "07822e18ecc2ddda3aca6d8ac9b139636278ad37ac86a2400b8e1c3480f71805",
+        "heldout_eval_json": "434b7746defb56baf166a8039dc2652eaf1b580e39039732d43e176d5d37e6f4",
+        "final_sample_smi": "95df9b64c67f77fedd90dd794e39e7a2803e611eee62ea070eca66896d6f23a2",
+        "base_sample_smi": "20f2cc16b9494baad4035628b164601fdf23d07342a20ee11b6a586d31b0c9c6",
+        "comparator_sample_smi": "31cdce4958f372d2a811a5b051e05df8f4748f2d3c7adff13d0e8774f88860c6"
+      },
+      "published_vs_artifact_verification": {
+        "model_pt": {
+          "disk": "a0c8b509e7662641f7379677ff469d26a3b05172ea56243bd7d65bca0b2a29c6",
+          "recorded": "a0c8b509e7662641f7379677ff469d26a3b05172ea56243bd7d65bca0b2a29c6",
+          "source": "COMPLETE.json.sha256.model_pt",
+          "PASS": true
+        },
+        "vocab_json": {
+          "disk": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "recorded": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "source": "COMPLETE.json.sha256.vocab_json",
+          "PASS": true
+        },
+        "launch_manifest_json": {
+          "disk": "07822e18ecc2ddda3aca6d8ac9b139636278ad37ac86a2400b8e1c3480f71805",
+          "recorded": "07822e18ecc2ddda3aca6d8ac9b139636278ad37ac86a2400b8e1c3480f71805",
+          "source": "PUBLISHED.json.launch_manifest_sha256",
+          "PASS": true
+        }
+      },
+      "endpoint_block": {
+        "validity_after": 1.0,
+        "unique_frac_after": 0.99,
+        "int_diversity_after": 0.8488280798491912,
+        "n_active_objectives": 9,
+        "active_objectives": [
+          "NumRadicalElectrons",
+          "carcinogenicity",
+          "largest_conjugated_system",
+          "molecular_weight",
+          "num_rings",
+          "qed",
+          "sa",
+          "skin",
+          "uv",
+          "uv_scaffold"
+        ],
+        "report_only_objectives": [
+          "largest_conjugated_system"
+        ],
+        "per_endpoint": {
+          "skin": {
+            "des": 0.6105066666666666,
+            "raw": 0.38949333333333336,
+            "ad_coverage": 1.0
+          },
+          "carcinogenicity": {
+            "des": 0.6315866666666666,
+            "raw": 0.3684133333333333,
+            "ad_coverage": 0.9743333333333332
+          }
+        },
+        "floors_enforced": {
+          "min_validity": 0.9,
+          "min_unique": 0.2,
+          "min_coverage": 0.95
+        },
+        "validated_flags": {
+          "inner_complete_and_hash": "ok",
+          "model_reload_finite": "ok",
+          "endpoint_coverage": "ok"
+        }
+      },
+      "absolute_metrics": {
+        "final": {
+          "scaffold_mean": 0.205033508332555,
+          "scaffold_zero_frac": 0.305569493226292,
+          "scaffold_one_frac": 0.0010035122930255895,
+          "mean_sa": 2.0646546554607297,
+          "mean_mw": 315.8799191751139,
+          "corr_score_sa": -0.26024653660026037,
+          "corr_score_mw": 0.03102478351338739,
+          "n_high_score": 212,
+          "tiny_high_frac": 0.0,
+          "scaffold_uniqueness": 0.9834420471650778,
+          "int_diversity": 0.8490004058050903,
+          "murcko_diversity": 0.6332162568991471,
+          "validity": 0.9965,
+          "unique_frac": 0.9834420471650778,
+          "heldout_nn_homing_mean": 0.23145679796733784,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "Cc1ccc(-c2cccc(C(F)(F)F)c2)cc1",
+              "score": 1.0,
+              "sa": 1.5172004607276257,
+              "mw": 236.23599999999996,
+              "heavy": 17
+            },
+            {
+              "smiles": "Oc1ccccc1-c1ccccc1-c1nc2ccccc2s1",
+              "score": 1.0,
+              "sa": 1.9014776767133839,
+              "mw": 303.386,
+              "heavy": 22
+            },
+            {
+              "smiles": "O=C(O)Cc1ccc(Oc2ccc(Cl)cc2)cc1",
+              "score": 0.75,
+              "sa": 1.5030109011050357,
+              "mw": 262.692,
+              "heavy": 18
+            },
+            {
+              "smiles": "O=C(O)Cc1ccccc1-n1ccc(-c2ccc(Cl)cc2)n1",
+              "score": 0.75,
+              "sa": 2.026833247296647,
+              "mw": 312.75600000000003,
+              "heavy": 22
+            },
+            {
+              "smiles": "COc1ccc(-c2cccc(C(F)(F)F)c2)cc1",
+              "score": 0.75,
+              "sa": 1.5250301952226835,
+              "mw": 252.23499999999996,
+              "heavy": 18
+            },
+            {
+              "smiles": "Cc1ccc(-c2ccc(C)c(CC(=O)O)c2C(F)(F)F)cc1",
+              "score": 0.75,
+              "sa": 2.209086069051164,
+              "mw": 308.2989999999999,
+              "heavy": 22
+            },
+            {
+              "smiles": "Cc1ccc(-c2ccc(-c3cccc(-c4ccccc4)c3)cc2)cc1.Nc1ccccc1",
+              "score": 0.75,
+              "sa": 1.569357459831119,
+              "mw": 413.56400000000014,
+              "heavy": 32
+            },
+            {
+              "smiles": "O=C(O)Cc1ccc(Nc2ccc(F)cc2)cc1",
+              "score": 0.75,
+              "sa": 1.5443104486163506,
+              "mw": 245.25300000000001,
+              "heavy": 18
+            },
+            {
+              "smiles": "O=C(O)Cc1ccc(Oc2ccc3ccccc3c2)cc1",
+              "score": 0.75,
+              "sa": 1.6202486645683614,
+              "mw": 278.307,
+              "heavy": 21
+            },
+            {
+              "smiles": "COc1ccc(-c2ccc3ccccc3c2)cc1",
+              "score": 0.6666666666666666,
+              "sa": 1.3728444535681117,
+              "mw": 234.298,
+              "heavy": 18
+            }
+          ]
+        },
+        "base": {
+          "scaffold_mean": 0.08460350317023724,
+          "scaffold_zero_frac": 0.6172901921132457,
+          "scaffold_one_frac": 0.0005055611729019212,
+          "mean_sa": 3.0930520591779995,
+          "mean_mw": 382.0699223115441,
+          "corr_score_sa": -0.19392153990254177,
+          "corr_score_mw": 0.15122996523484467,
+          "n_high_score": 36,
+          "tiny_high_frac": 0.0,
+          "scaffold_uniqueness": 1.0,
+          "int_diversity": 0.8996616875291714,
+          "murcko_diversity": 0.7927199191102123,
+          "validity": 0.989,
+          "unique_frac": 1.0,
+          "heldout_nn_homing_mean": 0.17409977642363553,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "CC(C)(C)c1ccc(-c2ccc(-c3ccc(C(C)(C)C)cn3)nc2)cc1",
+              "score": 1.0,
+              "sa": 2.122303611126773,
+              "mw": 344.502,
+              "heavy": 26
+            },
+            {
+              "smiles": "CC(C)(C)c1cnc2c3cc(-c4ccccn4)ccc3n(-c3cccs3)c2n1",
+              "score": 0.75,
+              "sa": 2.748060536115654,
+              "mw": 384.5080000000001,
+              "heavy": 28
+            },
+            {
+              "smiles": "Fc1ccnc(-c2cccc(C(F)(F)F)c2)c1",
+              "score": 0.6666666666666666,
+              "sa": 2.0004518518896575,
+              "mw": 241.18699999999995,
+              "heavy": 17
+            },
+            {
+              "smiles": "N[C@H](CO)c1ccc(C(F)(F)F)nc1",
+              "score": 0.6666666666666666,
+              "sa": 2.868448105675947,
+              "mw": 206.16699999999997,
+              "heavy": 14
+            },
+            {
+              "smiles": "CC.Cc1ccc(-c2nc(-c3ccc(F)cc3)no2)cc1",
+              "score": 0.6666666666666666,
+              "sa": 1.8087674931112154,
+              "mw": 284.334,
+              "heavy": 21
+            },
+            {
+              "smiles": "Cc1cc2c3c(c1)N(c1ccc(C(C)(C)C)cc1)c1c(sc4ccc(C(C)(C)C)cc14)B3n1c3ccc(C(C)(C)C)cc3c3cc(C(C)(C)C)cc-2c31",
+              "score": 0.6666666666666666,
+              "sa": 3.842747921279713,
+              "mw": 712.856,
+              "heavy": 53
+            },
+            {
+              "smiles": "CC(CF)c1cccc(C(C)(C)C)c1",
+              "score": 0.6666666666666666,
+              "sa": 2.5975312657591054,
+              "mw": 194.29299999999995,
+              "heavy": 14
+            },
+            {
+              "smiles": "CC(C)(C)c1ncc(F)c(C(F)(F)F)n1",
+              "score": 0.6666666666666666,
+              "sa": 2.685156195726993,
+              "mw": 222.18499999999997,
+              "heavy": 15
+            },
+            {
+              "smiles": "FC(F)(F)c1ccc(Nc2nc3ccc(-c4ccc(-c5cccc(NCCN6CCOCC6)c5)o4)cc3s2)cc1",
+              "score": 0.625,
+              "sa": 2.6530657313472616,
+              "mw": 564.6330000000004,
+              "heavy": 40
+            },
+            {
+              "smiles": "CC(CC(=O)N1CCCN1C(=O)Nc1cccc(C(F)(F)F)c1)c1ccc(C(F)(F)F)cc1",
+              "score": 0.6,
+              "sa": 3.054028731702094,
+              "mw": 473.4170000000001,
+              "heavy": 33
+            }
+          ]
+        },
+        "comparator": {
+          "scaffold_mean": 0.11811975673661691,
+          "scaffold_zero_frac": 0.49924280666330134,
+          "scaffold_one_frac": 0.0,
+          "mean_sa": 2.2809181185934397,
+          "mean_mw": 321.3810232205957,
+          "corr_score_sa": -0.17053020834776797,
+          "corr_score_mw": 0.02776024736644923,
+          "n_high_score": 49,
+          "tiny_high_frac": 0.0,
+          "scaffold_uniqueness": 0.9808177688036346,
+          "int_diversity": 0.8292005343808005,
+          "murcko_diversity": 0.4442200908632004,
+          "validity": 0.9905,
+          "unique_frac": 0.9808177688036346,
+          "heldout_nn_homing_mean": 0.23495179700939176,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "COc1cc(OC)c(C(F)(F)F)cc1C(C)(C)C",
+              "score": 0.75,
+              "sa": 2.1397084025805437,
+              "mw": 262.27099999999996,
+              "heavy": 18
+            },
+            {
+              "smiles": "CC(C)(C)c1ccc2c(c1)c1ccccc1n2-c1ccccc1",
+              "score": 0.6666666666666666,
+              "sa": 1.8140341785682388,
+              "mw": 299.41700000000003,
+              "heavy": 23
+            },
+            {
+              "smiles": "O=C(c1ccccc1C(F)(F)F)c1ccccc1C(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 1.9811211038593424,
+              "mw": 318.21599999999995,
+              "heavy": 22
+            },
+            {
+              "smiles": "O=C(c1cccc(C(F)(F)F)c1)C(F)(Br)Br",
+              "score": 0.6666666666666666,
+              "sa": 2.536886936886795,
+              "mw": 363.92999999999995,
+              "heavy": 16
+            },
+            {
+              "smiles": "O=C(O)c1ccccc1C(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 1.681263279420591,
+              "mw": 190.11999999999995,
+              "heavy": 13
+            },
+            {
+              "smiles": "C[C@@H](O)[C@@H](N)c1ccccc1C(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 2.8984323709009647,
+              "mw": 219.20599999999996,
+              "heavy": 15
+            },
+            {
+              "smiles": "CC(C)(C)C(=O)Cc1ccccc1C(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 2.109608889532863,
+              "mw": 244.25599999999997,
+              "heavy": 17
+            },
+            {
+              "smiles": "O=C(O)Cc1ccccc1C(=O)CBr",
+              "score": 0.6666666666666666,
+              "sa": 2.0634486018864706,
+              "mw": 257.08299999999997,
+              "heavy": 14
+            },
+            {
+              "smiles": "O=C(O)CCC(Br)c1ccccc1C(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 2.767505037375299,
+              "mw": 311.097,
+              "heavy": 17
+            },
+            {
+              "smiles": "Cl.O=C(c1ccccc1C(F)(F)F)C(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 2.2860764719504445,
+              "mw": 278.5789999999999,
+              "heavy": 17
+            }
+          ]
+        },
+        "murcko_diversity_all_three": {
+          "final": 0.6332162568991471,
+          "base": 0.7927199191102123,
+          "comparator": 0.4442200908632004
+        },
+        "deltas": {
+          "final_minus_base": {
+            "n_generated": 0,
+            "n_valid": 15,
+            "validity": 0.007500000000000062,
+            "unique_frac": -0.01655795283492223,
+            "int_diversity": -0.05066128172408113,
+            "heldout_nn_homing_mean": 0.05735702154370231,
+            "heldout_exact_copy_rate": 0.0,
+            "training_exact_copy_rate": 0.0,
+            "scaffold_mean": 0.12043000516231775,
+            "scaffold_zero_frac": -0.31172069888695364,
+            "scaffold_one_frac": 0.0004979511201236683,
+            "mean_sa": -1.0283974037172698,
+            "mean_mw": -66.19000313643016,
+            "corr_score_sa": -0.0663249966977186,
+            "corr_score_mw": -0.12020518172145728,
+            "scaffold_uniqueness": -0.01655795283492223,
+            "scaffold_int_diversity": -0.04872872727165367,
+            "murcko_diversity": -0.15950366221106527,
+            "n_high_score": 176,
+            "tiny_high_frac": 0.0
+          },
+          "final_minus_comparator": {
+            "n_generated": 0,
+            "n_valid": 12,
+            "validity": 0.006000000000000005,
+            "unique_frac": 0.0026242783614431886,
+            "int_diversity": 0.01979987142428974,
+            "heldout_nn_homing_mean": -0.0034949990420539145,
+            "heldout_exact_copy_rate": 0.0,
+            "training_exact_copy_rate": 0.0,
+            "scaffold_mean": 0.08691375159593807,
+            "scaffold_zero_frac": -0.19367331343700933,
+            "scaffold_one_frac": 0.0010035122930255895,
+            "mean_sa": -0.21626346313271005,
+            "mean_mw": -5.501104045481782,
+            "corr_score_sa": -0.0897163282524924,
+            "corr_score_mw": 0.003264536146938158,
+            "scaffold_uniqueness": 0.0026242783614431886,
+            "scaffold_int_diversity": 0.025581822570409196,
+            "murcko_diversity": 0.18899616603594666,
+            "n_high_score": 163,
+            "tiny_high_frac": 0.0
+          }
+        },
+        "comparator_vocab_sha256": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+        "generation_meta": {
+          "final": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          },
+          "base": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          }
+        }
+      },
+      "heldout_eval_report_embedded": {
+        "report_kind": "held-out homing FINAL vs BASE (+ same-seed no-scaffold comparator); REPORTING ONLY \u2014 not a reward/efficacy claim",
+        "frozen_protocol": {
+          "n": 2000,
+          "seed": 20260906,
+          "chunk": 32,
+          "generation": {
+            "temperature": 1.0,
+            "top_k": 0,
+            "top_p": 1.0
+          },
+          "max_length_used": 192,
+          "device": "cuda"
+        },
+        "generation_meta": {
+          "final": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          },
+          "base": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          }
+        },
+        "sha256": {
+          "final_model": "a0c8b509e7662641f7379677ff469d26a3b05172ea56243bd7d65bca0b2a29c6",
+          "final_vocab": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "base_model": "c961964e490c06b52b431d668921677d3bd88185e4769addbcef36b7d8888902",
+          "base_vocab": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "training_reference": "e813670b1e1ffe1228e926700f887d150c5def614043a4e4a660ecb22e3be591",
+          "heldout_reference": "e5a61900aeb7a6905cc1b9c2fa03d05c2480353666d5bb5b903807889c9e93dd",
+          "scaffolds": "3119ac5027f34972c89c98d6b0d815fc8a24d18ae7c25b39cae81f66c75a3189",
+          "final_sample": "95df9b64c67f77fedd90dd794e39e7a2803e611eee62ea070eca66896d6f23a2",
+          "base_sample": "20f2cc16b9494baad4035628b164601fdf23d07342a20ee11b6a586d31b0c9c6"
+        },
+        "heldout_reference": "data/RAG/UV_filters/stda_pilot_frozen_v1.smi",
+        "training_reference": "/data/chemiker/data/RAG/uv/uv_high.smi",
+        "final": {
+          "n_generated": 2000,
+          "n_valid": 1993,
+          "validity": 0.9965,
+          "unique_frac": 0.9834420471650778,
+          "int_diversity": 0.8490004058050903,
+          "heldout_nn_homing_mean": 0.23145679796733784,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "scaffold_mean": 0.205033508332555,
+          "scaffold_zero_frac": 0.305569493226292,
+          "scaffold_one_frac": 0.0010035122930255895,
+          "mean_sa": 2.0646546554607297,
+          "mean_mw": 315.8799191751139,
+          "corr_score_sa": -0.26024653660026037,
+          "corr_score_mw": 0.03102478351338739,
+          "scaffold_uniqueness": 0.9834420471650778,
+          "scaffold_int_diversity": 0.8501848291717157,
+          "murcko_diversity": 0.6332162568991471,
+          "n_high_score": 212,
+          "tiny_high_frac": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "Cc1ccc(-c2cccc(C(F)(F)F)c2)cc1",
+              "score": 1.0,
+              "sa": 1.5172004607276257,
+              "mw": 236.23599999999996,
+              "heavy": 17
+            },
+            {
+              "smiles": "Oc1ccccc1-c1ccccc1-c1nc2ccccc2s1",
+              "score": 1.0,
+              "sa": 1.9014776767133839,
+              "mw": 303.386,
+              "heavy": 22
+            },
+            {
+              "smiles": "O=C(O)Cc1ccc(Oc2ccc(Cl)cc2)cc1",
+              "score": 0.75,
+              "sa": 1.5030109011050357,
+              "mw": 262.692,
+              "heavy": 18
+            },
+            {
+              "smiles": "O=C(O)Cc1ccccc1-n1ccc(-c2ccc(Cl)cc2)n1",
+              "score": 0.75,
+              "sa": 2.026833247296647,
+              "mw": 312.75600000000003,
+              "heavy": 22
+            },
+            {
+              "smiles": "COc1ccc(-c2cccc(C(F)(F)F)c2)cc1",
+              "score": 0.75,
+              "sa": 1.5250301952226835,
+              "mw": 252.23499999999996,
+              "heavy": 18
+            },
+            {
+              "smiles": "Cc1ccc(-c2ccc(C)c(CC(=O)O)c2C(F)(F)F)cc1",
+              "score": 0.75,
+              "sa": 2.209086069051164,
+              "mw": 308.2989999999999,
+              "heavy": 22
+            },
+            {
+              "smiles": "Cc1ccc(-c2ccc(-c3cccc(-c4ccccc4)c3)cc2)cc1.Nc1ccccc1",
+              "score": 0.75,
+              "sa": 1.569357459831119,
+              "mw": 413.56400000000014,
+              "heavy": 32
+            },
+            {
+              "smiles": "O=C(O)Cc1ccc(Nc2ccc(F)cc2)cc1",
+              "score": 0.75,
+              "sa": 1.5443104486163506,
+              "mw": 245.25300000000001,
+              "heavy": 18
+            },
+            {
+              "smiles": "O=C(O)Cc1ccc(Oc2ccc3ccccc3c2)cc1",
+              "score": 0.75,
+              "sa": 1.6202486645683614,
+              "mw": 278.307,
+              "heavy": 21
+            },
+            {
+              "smiles": "COc1ccc(-c2ccc3ccccc3c2)cc1",
+              "score": 0.6666666666666666,
+              "sa": 1.3728444535681117,
+              "mw": 234.298,
+              "heavy": 18
+            }
+          ]
+        },
+        "base": {
+          "n_generated": 2000,
+          "n_valid": 1978,
+          "validity": 0.989,
+          "unique_frac": 1.0,
+          "int_diversity": 0.8996616875291714,
+          "heldout_nn_homing_mean": 0.17409977642363553,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "scaffold_mean": 0.08460350317023724,
+          "scaffold_zero_frac": 0.6172901921132457,
+          "scaffold_one_frac": 0.0005055611729019212,
+          "mean_sa": 3.0930520591779995,
+          "mean_mw": 382.0699223115441,
+          "corr_score_sa": -0.19392153990254177,
+          "corr_score_mw": 0.15122996523484467,
+          "scaffold_uniqueness": 1.0,
+          "scaffold_int_diversity": 0.8989135564433693,
+          "murcko_diversity": 0.7927199191102123,
+          "n_high_score": 36,
+          "tiny_high_frac": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "CC(C)(C)c1ccc(-c2ccc(-c3ccc(C(C)(C)C)cn3)nc2)cc1",
+              "score": 1.0,
+              "sa": 2.122303611126773,
+              "mw": 344.502,
+              "heavy": 26
+            },
+            {
+              "smiles": "CC(C)(C)c1cnc2c3cc(-c4ccccn4)ccc3n(-c3cccs3)c2n1",
+              "score": 0.75,
+              "sa": 2.748060536115654,
+              "mw": 384.5080000000001,
+              "heavy": 28
+            },
+            {
+              "smiles": "Fc1ccnc(-c2cccc(C(F)(F)F)c2)c1",
+              "score": 0.6666666666666666,
+              "sa": 2.0004518518896575,
+              "mw": 241.18699999999995,
+              "heavy": 17
+            },
+            {
+              "smiles": "N[C@H](CO)c1ccc(C(F)(F)F)nc1",
+              "score": 0.6666666666666666,
+              "sa": 2.868448105675947,
+              "mw": 206.16699999999997,
+              "heavy": 14
+            },
+            {
+              "smiles": "CC.Cc1ccc(-c2nc(-c3ccc(F)cc3)no2)cc1",
+              "score": 0.6666666666666666,
+              "sa": 1.8087674931112154,
+              "mw": 284.334,
+              "heavy": 21
+            },
+            {
+              "smiles": "Cc1cc2c3c(c1)N(c1ccc(C(C)(C)C)cc1)c1c(sc4ccc(C(C)(C)C)cc14)B3n1c3ccc(C(C)(C)C)cc3c3cc(C(C)(C)C)cc-2c31",
+              "score": 0.6666666666666666,
+              "sa": 3.842747921279713,
+              "mw": 712.856,
+              "heavy": 53
+            },
+            {
+              "smiles": "CC(CF)c1cccc(C(C)(C)C)c1",
+              "score": 0.6666666666666666,
+              "sa": 2.5975312657591054,
+              "mw": 194.29299999999995,
+              "heavy": 14
+            },
+            {
+              "smiles": "CC(C)(C)c1ncc(F)c(C(F)(F)F)n1",
+              "score": 0.6666666666666666,
+              "sa": 2.685156195726993,
+              "mw": 222.18499999999997,
+              "heavy": 15
+            },
+            {
+              "smiles": "FC(F)(F)c1ccc(Nc2nc3ccc(-c4ccc(-c5cccc(NCCN6CCOCC6)c5)o4)cc3s2)cc1",
+              "score": 0.625,
+              "sa": 2.6530657313472616,
+              "mw": 564.6330000000004,
+              "heavy": 40
+            },
+            {
+              "smiles": "CC(CC(=O)N1CCCN1C(=O)Nc1cccc(C(F)(F)F)c1)c1ccc(C(F)(F)F)cc1",
+              "score": 0.6,
+              "sa": 3.054028731702094,
+              "mw": 473.4170000000001,
+              "heavy": 33
+            }
+          ]
+        },
+        "delta_final_minus_base": {
+          "n_generated": 0,
+          "n_valid": 15,
+          "validity": 0.007500000000000062,
+          "unique_frac": -0.01655795283492223,
+          "int_diversity": -0.05066128172408113,
+          "heldout_nn_homing_mean": 0.05735702154370231,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "scaffold_mean": 0.12043000516231775,
+          "scaffold_zero_frac": -0.31172069888695364,
+          "scaffold_one_frac": 0.0004979511201236683,
+          "mean_sa": -1.0283974037172698,
+          "mean_mw": -66.19000313643016,
+          "corr_score_sa": -0.0663249966977186,
+          "corr_score_mw": -0.12020518172145728,
+          "scaffold_uniqueness": -0.01655795283492223,
+          "scaffold_int_diversity": -0.04872872727165367,
+          "murcko_diversity": -0.15950366221106527,
+          "n_high_score": 176,
+          "tiny_high_frac": 0.0
+        },
+        "comparator_no_scaffold": {
+          "model": "/home/karwath/dev_new/chemiker/checkpoints/case_b_uv/rl_uv_nontoxic.pt",
+          "model_sha256": "7abf30be30fa604ea8219b986a97f3af3b9a75ee9032d3c595a55952d82049b3",
+          "vocab": "/home/karwath/dev_new/chemiker/checkpoints/case_b_uv/rl_uv_nontoxic.pt.vocab.json",
+          "vocab_sha256": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "sample_sha256": "31cdce4958f372d2a811a5b051e05df8f4748f2d3c7adff13d0e8774f88860c6",
+          "generation_meta": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          },
+          "metrics": {
+            "n_generated": 2000,
+            "n_valid": 1981,
+            "validity": 0.9905,
+            "unique_frac": 0.9808177688036346,
+            "int_diversity": 0.8292005343808005,
+            "heldout_nn_homing_mean": 0.23495179700939176,
+            "heldout_exact_copy_rate": 0.0,
+            "training_exact_copy_rate": 0.0,
+            "scaffold_mean": 0.11811975673661691,
+            "scaffold_zero_frac": 0.49924280666330134,
+            "scaffold_one_frac": 0.0,
+            "mean_sa": 2.2809181185934397,
+            "mean_mw": 321.3810232205957,
+            "corr_score_sa": -0.17053020834776797,
+            "corr_score_mw": 0.02776024736644923,
+            "scaffold_uniqueness": 0.9808177688036346,
+            "scaffold_int_diversity": 0.8246030066013065,
+            "murcko_diversity": 0.4442200908632004,
+            "n_high_score": 49,
+            "tiny_high_frac": 0.0,
+            "gaming_fail": false,
+            "gaming_reasons": [],
+            "top_structures": [
+              {
+                "smiles": "COc1cc(OC)c(C(F)(F)F)cc1C(C)(C)C",
+                "score": 0.75,
+                "sa": 2.1397084025805437,
+                "mw": 262.27099999999996,
+                "heavy": 18
+              },
+              {
+                "smiles": "CC(C)(C)c1ccc2c(c1)c1ccccc1n2-c1ccccc1",
+                "score": 0.6666666666666666,
+                "sa": 1.8140341785682388,
+                "mw": 299.41700000000003,
+                "heavy": 23
+              },
+              {
+                "smiles": "O=C(c1ccccc1C(F)(F)F)c1ccccc1C(F)(F)F",
+                "score": 0.6666666666666666,
+                "sa": 1.9811211038593424,
+                "mw": 318.21599999999995,
+                "heavy": 22
+              },
+              {
+                "smiles": "O=C(c1cccc(C(F)(F)F)c1)C(F)(Br)Br",
+                "score": 0.6666666666666666,
+                "sa": 2.536886936886795,
+                "mw": 363.92999999999995,
+                "heavy": 16
+              },
+              {
+                "smiles": "O=C(O)c1ccccc1C(F)(F)F",
+                "score": 0.6666666666666666,
+                "sa": 1.681263279420591,
+                "mw": 190.11999999999995,
+                "heavy": 13
+              },
+              {
+                "smiles": "C[C@@H](O)[C@@H](N)c1ccccc1C(F)(F)F",
+                "score": 0.6666666666666666,
+                "sa": 2.8984323709009647,
+                "mw": 219.20599999999996,
+                "heavy": 15
+              },
+              {
+                "smiles": "CC(C)(C)C(=O)Cc1ccccc1C(F)(F)F",
+                "score": 0.6666666666666666,
+                "sa": 2.109608889532863,
+                "mw": 244.25599999999997,
+                "heavy": 17
+              },
+              {
+                "smiles": "O=C(O)Cc1ccccc1C(=O)CBr",
+                "score": 0.6666666666666666,
+                "sa": 2.0634486018864706,
+                "mw": 257.08299999999997,
+                "heavy": 14
+              },
+              {
+                "smiles": "O=C(O)CCC(Br)c1ccccc1C(F)(F)F",
+                "score": 0.6666666666666666,
+                "sa": 2.767505037375299,
+                "mw": 311.097,
+                "heavy": 17
+              },
+              {
+                "smiles": "Cl.O=C(c1ccccc1C(F)(F)F)C(F)(F)F",
+                "score": 0.6666666666666666,
+                "sa": 2.2860764719504445,
+                "mw": 278.5789999999999,
+                "heavy": 17
+              }
+            ]
+          },
+          "delta_final_minus_comparator": {
+            "n_generated": 0,
+            "n_valid": 12,
+            "validity": 0.006000000000000005,
+            "unique_frac": 0.0026242783614431886,
+            "int_diversity": 0.01979987142428974,
+            "heldout_nn_homing_mean": -0.0034949990420539145,
+            "heldout_exact_copy_rate": 0.0,
+            "training_exact_copy_rate": 0.0,
+            "scaffold_mean": 0.08691375159593807,
+            "scaffold_zero_frac": -0.19367331343700933,
+            "scaffold_one_frac": 0.0010035122930255895,
+            "mean_sa": -0.21626346313271005,
+            "mean_mw": -5.501104045481782,
+            "corr_score_sa": -0.0897163282524924,
+            "corr_score_mw": 0.003264536146938158,
+            "scaffold_uniqueness": 0.0026242783614431886,
+            "scaffold_int_diversity": 0.025581822570409196,
+            "murcko_diversity": 0.18899616603594666,
+            "n_high_score": 163,
+            "tiny_high_frac": 0.0
+          }
+        },
+        "contrast_only": {}
+      }
+    },
+    "case_a": {
+      "tag": "case_a_scaffold_authorized",
+      "published_dir": "/home/karwath/dev_new/chemiker/checkpoints/case_a_scaffold",
+      "published_model": "/home/karwath/dev_new/chemiker/checkpoints/case_a_scaffold/rl_bee_scaffold_demo.pt",
+      "attempt_dir": "/data/chemiker/data/case_a_scaffold/attempts/attempt_PtLRbcgs",
+      "gpu": 2,
+      "commit": "d19750f5b22f965e4ca14b94fadb62c1bc97a472",
+      "tag_commit": "d19750f5b22f965e4ca14b94fadb62c1bc97a472",
+      "sha256": {
+        "model_pt": "ebb638428cfbb40de88b7f5c2c86ba95b32a70b0a4bc5aa6763afdb72c335cf5",
+        "vocab_json": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+        "complete_json": "445981c35b4425b3617e0625c0fbef66cdea351fdce2f9ef5c52a92e150a932b",
+        "published_json": "9838ad0ff97d0205a1a5022133a89681fdaf2178df39903a3d836a43b9acfdad",
+        "launch_manifest_json": "33fb5908910859fc39f05c2cc584bb457511fc51d5627d6e35ff19e19d0d4060",
+        "heldout_eval_json": "bef6d67ee157a12a4366a3df31bd54edea418f3c4464996b538d460889ebfb11",
+        "final_sample_smi": "0d9b716519280c466760e276fe01c0488e8fdbca6d57dc77e53ffb23b5dfa795",
+        "base_sample_smi": "20f2cc16b9494baad4035628b164601fdf23d07342a20ee11b6a586d31b0c9c6",
+        "comparator_sample_smi": "656e43a212de5dff0899004139008cc894ef49bbde4e70a86eb9d69aa95a8163"
+      },
+      "published_vs_artifact_verification": {
+        "model_pt": {
+          "disk": "ebb638428cfbb40de88b7f5c2c86ba95b32a70b0a4bc5aa6763afdb72c335cf5",
+          "recorded": "ebb638428cfbb40de88b7f5c2c86ba95b32a70b0a4bc5aa6763afdb72c335cf5",
+          "source": "COMPLETE.json.sha256.model_pt",
+          "PASS": true
+        },
+        "vocab_json": {
+          "disk": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "recorded": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "source": "COMPLETE.json.sha256.vocab_json",
+          "PASS": true
+        },
+        "launch_manifest_json": {
+          "disk": "33fb5908910859fc39f05c2cc584bb457511fc51d5627d6e35ff19e19d0d4060",
+          "recorded": "33fb5908910859fc39f05c2cc584bb457511fc51d5627d6e35ff19e19d0d4060",
+          "source": "PUBLISHED.json.launch_manifest_sha256",
+          "PASS": true
+        }
+      },
+      "endpoint_block": {
+        "validity_after": 0.99,
+        "unique_frac_after": 0.9966329966329966,
+        "int_diversity_after": 0.8344366935239554,
+        "n_active_objectives": 9,
+        "active_objectives": [
+          "NumRadicalElectrons",
+          "bee",
+          "bee_scaffold",
+          "carcinogenicity",
+          "molecular_weight",
+          "num_rings",
+          "qed",
+          "sa",
+          "skin"
+        ],
+        "report_only_objectives": [
+          "largest_conjugated_system"
+        ],
+        "per_endpoint": {
+          "skin": {
+            "des": 0.6835656565656566,
+            "raw": 0.3164343434343434,
+            "ad_coverage": 1.0
+          },
+          "carcinogenicity": {
+            "des": 0.6556835016835016,
+            "raw": 0.3443164983164983,
+            "ad_coverage": 0.9929292929292929
+          }
+        },
+        "floors_enforced": {
+          "min_validity": 0.9,
+          "min_unique": 0.2,
+          "min_coverage": 0.95
+        },
+        "validated_flags": {
+          "inner_complete_and_hash": "ok",
+          "model_reload_finite": "ok",
+          "endpoint_coverage": "ok"
+        }
+      },
+      "absolute_metrics": {
+        "final": {
+          "scaffold_mean": 0.11339680143152714,
+          "scaffold_zero_frac": 0.533467539003523,
+          "scaffold_one_frac": 0.0,
+          "mean_sa": 2.276815905603419,
+          "mean_mw": 284.5379421238048,
+          "corr_score_sa": -0.2611894989684254,
+          "corr_score_mw": 0.1206398876040399,
+          "n_high_score": 60,
+          "tiny_high_frac": 0.0,
+          "scaffold_uniqueness": 0.9919476597886261,
+          "int_diversity": 0.8422378232662052,
+          "murcko_diversity": 0.47257171615500754,
+          "validity": 0.9935,
+          "unique_frac": 0.9919476597886261,
+          "heldout_nn_homing_mean": 0.21683957468961898,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "CC(N)c1ccccc1-c1ccc(C(F)(F)F)cc1",
+              "score": 0.75,
+              "sa": 2.279202014443877,
+              "mw": 265.2779999999999,
+              "heavy": 19
+            },
+            {
+              "smiles": "O=C(O)C(=O)c1ccccc1-c1ccccc1Cl",
+              "score": 0.6666666666666666,
+              "sa": 1.7878828106073001,
+              "mw": 260.676,
+              "heavy": 18
+            },
+            {
+              "smiles": "OC(O)Cc1ccc(OC(F)(F)F)cc1",
+              "score": 0.6666666666666666,
+              "sa": 2.1171627341885326,
+              "mw": 222.16199999999995,
+              "heavy": 15
+            },
+            {
+              "smiles": "O=C(O)Cc1ccccc1OC(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 1.8837685034193008,
+              "mw": 220.14599999999993,
+              "heavy": 15
+            },
+            {
+              "smiles": "COc1ccccc1-c1ccccc1-c1ccc(Cl)cc1",
+              "score": 0.6666666666666666,
+              "sa": 1.4986658146314138,
+              "mw": 294.781,
+              "heavy": 21
+            },
+            {
+              "smiles": "O=C(Nc1ccccc1C(F)(F)F)c1ccc(OC(F)(F)F)cc1",
+              "score": 0.6666666666666666,
+              "sa": 1.8754467684870608,
+              "mw": 349.2299999999999,
+              "heavy": 24
+            },
+            {
+              "smiles": "N#Cc1cnn(-c2ccc(Cl)cc2)c1C(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 2.3692992564471744,
+              "mw": 271.62899999999996,
+              "heavy": 18
+            },
+            {
+              "smiles": "O=C1CN(S(=O)(=O)c2ccccc2C(F)(F)F)CCO1",
+              "score": 0.6666666666666666,
+              "sa": 2.3565850261606673,
+              "mw": 309.2650000000001,
+              "heavy": 20
+            },
+            {
+              "smiles": "O=C(O)c1ccccc1-c1ccccc1OC(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 1.82439411706976,
+              "mw": 282.217,
+              "heavy": 20
+            },
+            {
+              "smiles": "O=C(O)c1ccccc1-c1ccccc1Cl",
+              "score": 0.6666666666666666,
+              "sa": 1.4702038599637177,
+              "mw": 232.666,
+              "heavy": 16
+            }
+          ]
+        },
+        "base": {
+          "scaffold_mean": 0.058694926857212,
+          "scaffold_zero_frac": 0.723963599595551,
+          "scaffold_one_frac": 0.0,
+          "mean_sa": 3.0930520591779995,
+          "mean_mw": 382.0699223115441,
+          "corr_score_sa": -0.17741449894352307,
+          "corr_score_mw": 0.13560454531281896,
+          "n_high_score": 14,
+          "tiny_high_frac": 0.0,
+          "scaffold_uniqueness": 1.0,
+          "int_diversity": 0.8996616875291714,
+          "murcko_diversity": 0.7927199191102123,
+          "validity": 0.989,
+          "unique_frac": 1.0,
+          "heldout_nn_homing_mean": 0.17615759879909848,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "Fc1ccnc(-c2cccc(C(F)(F)F)c2)c1",
+              "score": 0.6666666666666666,
+              "sa": 2.0004518518896575,
+              "mw": 241.18699999999995,
+              "heavy": 17
+            },
+            {
+              "smiles": "Cc1cc2c3c(c1)N(c1ccc(C(C)(C)C)cc1)c1c(sc4ccc(C(C)(C)C)cc14)B3n1c3ccc(C(C)(C)C)cc3c3cc(C(C)(C)C)cc-2c31",
+              "score": 0.6666666666666666,
+              "sa": 3.842747921279713,
+              "mw": 712.856,
+              "heavy": 53
+            },
+            {
+              "smiles": "CC(CF)c1cccc(C(C)(C)C)c1",
+              "score": 0.6666666666666666,
+              "sa": 2.5975312657591054,
+              "mw": 194.29299999999995,
+              "heavy": 14
+            },
+            {
+              "smiles": "CC(C)(C)c1ccc(-c2ccc(-c3ccc(C(C)(C)C)cn3)nc2)cc1",
+              "score": 0.6666666666666666,
+              "sa": 2.122303611126773,
+              "mw": 344.502,
+              "heavy": 26
+            },
+            {
+              "smiles": "CC(C)(C)c1ncc(F)c(C(F)(F)F)n1",
+              "score": 0.6666666666666666,
+              "sa": 2.685156195726993,
+              "mw": 222.18499999999997,
+              "heavy": 15
+            },
+            {
+              "smiles": "CC(CC(=O)N1CCCN1C(=O)Nc1cccc(C(F)(F)F)c1)c1ccc(C(F)(F)F)cc1",
+              "score": 0.6,
+              "sa": 3.054028731702094,
+              "mw": 473.4170000000001,
+              "heavy": 33
+            },
+            {
+              "smiles": "CC(C)(C)c1ccc(N(c2ccc(Cl)cc2)c2ccccc2C(C)(C)C)c(C=O)c1",
+              "score": 0.6,
+              "sa": 2.5195697175411915,
+              "mw": 419.9960000000002,
+              "heavy": 30
+            },
+            {
+              "smiles": "OC(c1ccco1)c1ccccc1C(F)(F)F",
+              "score": 0.5,
+              "sa": 2.6684259539055777,
+              "mw": 242.19599999999997,
+              "heavy": 17
+            },
+            {
+              "smiles": "O=C([O-])[C@H](Cl)Cc1ccc(Cl)cc1Cl.[Cs+]",
+              "score": 0.5,
+              "sa": 3.3477981330431126,
+              "mw": 385.409,
+              "heavy": 15
+            },
+            {
+              "smiles": "CC(C)(C)c1cccc(NC(=O)CC(N)C(C)(C)C)c1",
+              "score": 0.5,
+              "sa": 2.6290073278492567,
+              "mw": 276.424,
+              "heavy": 20
+            }
+          ]
+        },
+        "comparator": {
+          "scaffold_mean": 0.057126615173608605,
+          "scaffold_zero_frac": 0.7645275391611925,
+          "scaffold_one_frac": 0.0,
+          "mean_sa": 2.332548898468504,
+          "mean_mw": 249.1410859533997,
+          "corr_score_sa": -0.2198702350363284,
+          "corr_score_mw": 0.09341517881544695,
+          "n_high_score": 24,
+          "tiny_high_frac": 0.041666666666666664,
+          "scaffold_uniqueness": 0.9560384032339565,
+          "int_diversity": 0.8651810081696559,
+          "murcko_diversity": 0.44820616472966146,
+          "validity": 0.9895,
+          "unique_frac": 0.9560384032339565,
+          "heldout_nn_homing_mean": 0.19972035822500553,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "NC(=O)c1cccc(C(F)(F)F)c1",
+              "score": 0.6666666666666666,
+              "sa": 1.6683578495563367,
+              "mw": 189.13599999999994,
+              "heavy": 13
+            },
+            {
+              "smiles": "CCC[CH2][Sn]([CH2]CC)([CH2]CCC)[O]c1cccc(C(F)(F)F)c1",
+              "score": 0.6666666666666666,
+              "sa": 2.9127925202265796,
+              "mw": 437.13400000000007,
+              "heavy": 23
+            },
+            {
+              "smiles": "O=C(O)Cc1cccc(OC(F)(F)F)c1",
+              "score": 0.6666666666666666,
+              "sa": 1.8405996572654537,
+              "mw": 220.14599999999996,
+              "heavy": 15
+            },
+            {
+              "smiles": "O=C(O)CNc1ccc(Cl)c(Cl)c1",
+              "score": 0.6666666666666666,
+              "sa": 1.7397412884703645,
+              "mw": 220.05499999999998,
+              "heavy": 13
+            },
+            {
+              "smiles": "O=C(O)Cc1ccccc1OC(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 1.8837685034193008,
+              "mw": 220.14599999999993,
+              "heavy": 15
+            },
+            {
+              "smiles": "O=C1COC(Cc2cccc(Oc3ccc(OC(F)(F)F)cc3)c2)=N1",
+              "score": 0.6,
+              "sa": 2.6292228504778343,
+              "mw": 351.28,
+              "heavy": 25
+            },
+            {
+              "smiles": "O=C(O)COCC(=O)O",
+              "score": 0.5,
+              "sa": 1.9886019202690353,
+              "mw": 134.08700000000002,
+              "heavy": 9
+            },
+            {
+              "smiles": "CCCCOc1ccccc1-c1c(O)cccc1O",
+              "score": 0.5,
+              "sa": 1.9016976614732357,
+              "mw": 258.31699999999995,
+              "heavy": 19
+            },
+            {
+              "smiles": "COC(=O)Cc1cccc(OC(F)(F)F)c1",
+              "score": 0.5,
+              "sa": 1.8736046470835728,
+              "mw": 234.17299999999994,
+              "heavy": 16
+            },
+            {
+              "smiles": "O=C(O)COc1ccccc1-c1cc(Cl)ccc1F",
+              "score": 0.5,
+              "sa": 1.7569011931616743,
+              "mw": 280.682,
+              "heavy": 19
+            }
+          ]
+        },
+        "murcko_diversity_all_three": {
+          "final": 0.47257171615500754,
+          "base": 0.7927199191102123,
+          "comparator": 0.44820616472966146
+        },
+        "deltas": {
+          "final_minus_base": {
+            "n_generated": 0,
+            "n_valid": 9,
+            "validity": 0.0045000000000000595,
+            "unique_frac": -0.00805234021137391,
+            "int_diversity": -0.057423864262966196,
+            "heldout_nn_homing_mean": 0.0406819758905205,
+            "heldout_exact_copy_rate": 0.0,
+            "training_exact_copy_rate": 0.0,
+            "scaffold_mean": 0.05470187457431514,
+            "scaffold_zero_frac": -0.19049606059202806,
+            "scaffold_one_frac": 0.0,
+            "mean_sa": -0.8162361535745806,
+            "mean_mw": -97.5319801877393,
+            "corr_score_sa": -0.08377500002490235,
+            "corr_score_mw": -0.014964657708779056,
+            "scaffold_uniqueness": -0.00805234021137391,
+            "scaffold_int_diversity": -0.06362128726341643,
+            "murcko_diversity": -0.3201482029552048,
+            "n_high_score": 46,
+            "tiny_high_frac": 0.0
+          },
+          "final_minus_comparator": {
+            "n_generated": 0,
+            "n_valid": 8,
+            "validity": 0.0040000000000000036,
+            "unique_frac": 0.03590925655466959,
+            "int_diversity": -0.02294318490345071,
+            "heldout_nn_homing_mean": 0.01711921646461345,
+            "heldout_exact_copy_rate": 0.0,
+            "training_exact_copy_rate": 0.0,
+            "scaffold_mean": 0.056270186257918534,
+            "scaffold_zero_frac": -0.2310600001576696,
+            "scaffold_one_frac": 0.0,
+            "mean_sa": -0.05573299286508515,
+            "mean_mw": 35.39685617040507,
+            "corr_score_sa": -0.041319263932097006,
+            "corr_score_mw": 0.027224708788592955,
+            "scaffold_uniqueness": 0.03590925655466959,
+            "scaffold_int_diversity": -0.02680850352438746,
+            "murcko_diversity": 0.024365551425346077,
+            "n_high_score": 36,
+            "tiny_high_frac": -0.041666666666666664
+          }
+        },
+        "comparator_vocab_sha256": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+        "generation_meta": {
+          "final": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          },
+          "base": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          }
+        }
+      },
+      "heldout_eval_report_embedded": {
+        "report_kind": "held-out homing FINAL vs BASE (+ same-seed no-scaffold comparator); REPORTING ONLY \u2014 not a reward/efficacy claim",
+        "frozen_protocol": {
+          "n": 2000,
+          "seed": 20260906,
+          "chunk": 32,
+          "generation": {
+            "temperature": 1.0,
+            "top_k": 0,
+            "top_p": 1.0
+          },
+          "max_length_used": 192,
+          "device": "cuda"
+        },
+        "generation_meta": {
+          "final": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          },
+          "base": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          }
+        },
+        "sha256": {
+          "final_model": "ebb638428cfbb40de88b7f5c2c86ba95b32a70b0a4bc5aa6763afdb72c335cf5",
+          "final_vocab": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "base_model": "c961964e490c06b52b431d668921677d3bd88185e4769addbcef36b7d8888902",
+          "base_vocab": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "training_reference": "c46d81f849312163b85263824c681bd9efb48cee955868b9df97d7beacb37712",
+          "heldout_reference": "2c9fa7c94522ffa11bd1059ab5c24d58ce576a7584f2d14e5f28234bb023d6cd",
+          "scaffolds": "ce57204453f51107cd52fde7f8754a7a1deb7ed14a6db3c534a4b0c9b9ed5d1b",
+          "final_sample": "0d9b716519280c466760e276fe01c0488e8fdbca6d57dc77e53ffb23b5dfa795",
+          "base_sample": "20f2cc16b9494baad4035628b164601fdf23d07342a20ee11b6a586d31b0c9c6"
+        },
+        "heldout_reference": "/data/chemiker/data/RAG/apistox/contact_strict_heldout.smi",
+        "training_reference": "/data/chemiker/data/RAG/apistox/contact_strict_train.smi",
+        "final": {
+          "n_generated": 2000,
+          "n_valid": 1987,
+          "validity": 0.9935,
+          "unique_frac": 0.9919476597886261,
+          "int_diversity": 0.8422378232662052,
+          "heldout_nn_homing_mean": 0.21683957468961898,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "scaffold_mean": 0.11339680143152714,
+          "scaffold_zero_frac": 0.533467539003523,
+          "scaffold_one_frac": 0.0,
+          "mean_sa": 2.276815905603419,
+          "mean_mw": 284.5379421238048,
+          "corr_score_sa": -0.2611894989684254,
+          "corr_score_mw": 0.1206398876040399,
+          "scaffold_uniqueness": 0.9919476597886261,
+          "scaffold_int_diversity": 0.8352922691799529,
+          "murcko_diversity": 0.47257171615500754,
+          "n_high_score": 60,
+          "tiny_high_frac": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "CC(N)c1ccccc1-c1ccc(C(F)(F)F)cc1",
+              "score": 0.75,
+              "sa": 2.279202014443877,
+              "mw": 265.2779999999999,
+              "heavy": 19
+            },
+            {
+              "smiles": "O=C(O)C(=O)c1ccccc1-c1ccccc1Cl",
+              "score": 0.6666666666666666,
+              "sa": 1.7878828106073001,
+              "mw": 260.676,
+              "heavy": 18
+            },
+            {
+              "smiles": "OC(O)Cc1ccc(OC(F)(F)F)cc1",
+              "score": 0.6666666666666666,
+              "sa": 2.1171627341885326,
+              "mw": 222.16199999999995,
+              "heavy": 15
+            },
+            {
+              "smiles": "O=C(O)Cc1ccccc1OC(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 1.8837685034193008,
+              "mw": 220.14599999999993,
+              "heavy": 15
+            },
+            {
+              "smiles": "COc1ccccc1-c1ccccc1-c1ccc(Cl)cc1",
+              "score": 0.6666666666666666,
+              "sa": 1.4986658146314138,
+              "mw": 294.781,
+              "heavy": 21
+            },
+            {
+              "smiles": "O=C(Nc1ccccc1C(F)(F)F)c1ccc(OC(F)(F)F)cc1",
+              "score": 0.6666666666666666,
+              "sa": 1.8754467684870608,
+              "mw": 349.2299999999999,
+              "heavy": 24
+            },
+            {
+              "smiles": "N#Cc1cnn(-c2ccc(Cl)cc2)c1C(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 2.3692992564471744,
+              "mw": 271.62899999999996,
+              "heavy": 18
+            },
+            {
+              "smiles": "O=C1CN(S(=O)(=O)c2ccccc2C(F)(F)F)CCO1",
+              "score": 0.6666666666666666,
+              "sa": 2.3565850261606673,
+              "mw": 309.2650000000001,
+              "heavy": 20
+            },
+            {
+              "smiles": "O=C(O)c1ccccc1-c1ccccc1OC(F)(F)F",
+              "score": 0.6666666666666666,
+              "sa": 1.82439411706976,
+              "mw": 282.217,
+              "heavy": 20
+            },
+            {
+              "smiles": "O=C(O)c1ccccc1-c1ccccc1Cl",
+              "score": 0.6666666666666666,
+              "sa": 1.4702038599637177,
+              "mw": 232.666,
+              "heavy": 16
+            }
+          ]
+        },
+        "base": {
+          "n_generated": 2000,
+          "n_valid": 1978,
+          "validity": 0.989,
+          "unique_frac": 1.0,
+          "int_diversity": 0.8996616875291714,
+          "heldout_nn_homing_mean": 0.17615759879909848,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "scaffold_mean": 0.058694926857212,
+          "scaffold_zero_frac": 0.723963599595551,
+          "scaffold_one_frac": 0.0,
+          "mean_sa": 3.0930520591779995,
+          "mean_mw": 382.0699223115441,
+          "corr_score_sa": -0.17741449894352307,
+          "corr_score_mw": 0.13560454531281896,
+          "scaffold_uniqueness": 1.0,
+          "scaffold_int_diversity": 0.8989135564433693,
+          "murcko_diversity": 0.7927199191102123,
+          "n_high_score": 14,
+          "tiny_high_frac": 0.0,
+          "gaming_fail": false,
+          "gaming_reasons": [],
+          "top_structures": [
+            {
+              "smiles": "Fc1ccnc(-c2cccc(C(F)(F)F)c2)c1",
+              "score": 0.6666666666666666,
+              "sa": 2.0004518518896575,
+              "mw": 241.18699999999995,
+              "heavy": 17
+            },
+            {
+              "smiles": "Cc1cc2c3c(c1)N(c1ccc(C(C)(C)C)cc1)c1c(sc4ccc(C(C)(C)C)cc14)B3n1c3ccc(C(C)(C)C)cc3c3cc(C(C)(C)C)cc-2c31",
+              "score": 0.6666666666666666,
+              "sa": 3.842747921279713,
+              "mw": 712.856,
+              "heavy": 53
+            },
+            {
+              "smiles": "CC(CF)c1cccc(C(C)(C)C)c1",
+              "score": 0.6666666666666666,
+              "sa": 2.5975312657591054,
+              "mw": 194.29299999999995,
+              "heavy": 14
+            },
+            {
+              "smiles": "CC(C)(C)c1ccc(-c2ccc(-c3ccc(C(C)(C)C)cn3)nc2)cc1",
+              "score": 0.6666666666666666,
+              "sa": 2.122303611126773,
+              "mw": 344.502,
+              "heavy": 26
+            },
+            {
+              "smiles": "CC(C)(C)c1ncc(F)c(C(F)(F)F)n1",
+              "score": 0.6666666666666666,
+              "sa": 2.685156195726993,
+              "mw": 222.18499999999997,
+              "heavy": 15
+            },
+            {
+              "smiles": "CC(CC(=O)N1CCCN1C(=O)Nc1cccc(C(F)(F)F)c1)c1ccc(C(F)(F)F)cc1",
+              "score": 0.6,
+              "sa": 3.054028731702094,
+              "mw": 473.4170000000001,
+              "heavy": 33
+            },
+            {
+              "smiles": "CC(C)(C)c1ccc(N(c2ccc(Cl)cc2)c2ccccc2C(C)(C)C)c(C=O)c1",
+              "score": 0.6,
+              "sa": 2.5195697175411915,
+              "mw": 419.9960000000002,
+              "heavy": 30
+            },
+            {
+              "smiles": "OC(c1ccco1)c1ccccc1C(F)(F)F",
+              "score": 0.5,
+              "sa": 2.6684259539055777,
+              "mw": 242.19599999999997,
+              "heavy": 17
+            },
+            {
+              "smiles": "O=C([O-])[C@H](Cl)Cc1ccc(Cl)cc1Cl.[Cs+]",
+              "score": 0.5,
+              "sa": 3.3477981330431126,
+              "mw": 385.409,
+              "heavy": 15
+            },
+            {
+              "smiles": "CC(C)(C)c1cccc(NC(=O)CC(N)C(C)(C)C)c1",
+              "score": 0.5,
+              "sa": 2.6290073278492567,
+              "mw": 276.424,
+              "heavy": 20
+            }
+          ]
+        },
+        "delta_final_minus_base": {
+          "n_generated": 0,
+          "n_valid": 9,
+          "validity": 0.0045000000000000595,
+          "unique_frac": -0.00805234021137391,
+          "int_diversity": -0.057423864262966196,
+          "heldout_nn_homing_mean": 0.0406819758905205,
+          "heldout_exact_copy_rate": 0.0,
+          "training_exact_copy_rate": 0.0,
+          "scaffold_mean": 0.05470187457431514,
+          "scaffold_zero_frac": -0.19049606059202806,
+          "scaffold_one_frac": 0.0,
+          "mean_sa": -0.8162361535745806,
+          "mean_mw": -97.5319801877393,
+          "corr_score_sa": -0.08377500002490235,
+          "corr_score_mw": -0.014964657708779056,
+          "scaffold_uniqueness": -0.00805234021137391,
+          "scaffold_int_diversity": -0.06362128726341643,
+          "murcko_diversity": -0.3201482029552048,
+          "n_high_score": 46,
+          "tiny_high_frac": 0.0
+        },
+        "comparator_no_scaffold": {
+          "model": "/home/karwath/dev_new/chemiker/checkpoints/case_a_bee/rl_bee_safe_demo.pt",
+          "model_sha256": "50378a6bd189abd203c84bf2caa1114fb18276acd6a0a99dec13bbc08ca2fc9b",
+          "vocab": "/home/karwath/dev_new/chemiker/checkpoints/case_a_bee/rl_bee_safe_demo.pt.vocab.json",
+          "vocab_sha256": "46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96",
+          "sample_sha256": "656e43a212de5dff0899004139008cc894ef49bbde4e70a86eb9d69aa95a8163",
+          "generation_meta": {
+            "device": "cuda",
+            "chunk": 32,
+            "n_requested": 2000,
+            "n_generated": 2000
+          },
+          "metrics": {
+            "n_generated": 2000,
+            "n_valid": 1979,
+            "validity": 0.9895,
+            "unique_frac": 0.9560384032339565,
+            "int_diversity": 0.8651810081696559,
+            "heldout_nn_homing_mean": 0.19972035822500553,
+            "heldout_exact_copy_rate": 0.0,
+            "training_exact_copy_rate": 0.0,
+            "scaffold_mean": 0.057126615173608605,
+            "scaffold_zero_frac": 0.7645275391611925,
+            "scaffold_one_frac": 0.0,
+            "mean_sa": 2.332548898468504,
+            "mean_mw": 249.1410859533997,
+            "corr_score_sa": -0.2198702350363284,
+            "corr_score_mw": 0.09341517881544695,
+            "scaffold_uniqueness": 0.9560384032339565,
+            "scaffold_int_diversity": 0.8621007727043404,
+            "murcko_diversity": 0.44820616472966146,
+            "n_high_score": 24,
+            "tiny_high_frac": 0.041666666666666664,
+            "gaming_fail": false,
+            "gaming_reasons": [],
+            "top_structures": [
+              {
+                "smiles": "NC(=O)c1cccc(C(F)(F)F)c1",
+                "score": 0.6666666666666666,
+                "sa": 1.6683578495563367,
+                "mw": 189.13599999999994,
+                "heavy": 13
+              },
+              {
+                "smiles": "CCC[CH2][Sn]([CH2]CC)([CH2]CCC)[O]c1cccc(C(F)(F)F)c1",
+                "score": 0.6666666666666666,
+                "sa": 2.9127925202265796,
+                "mw": 437.13400000000007,
+                "heavy": 23
+              },
+              {
+                "smiles": "O=C(O)Cc1cccc(OC(F)(F)F)c1",
+                "score": 0.6666666666666666,
+                "sa": 1.8405996572654537,
+                "mw": 220.14599999999996,
+                "heavy": 15
+              },
+              {
+                "smiles": "O=C(O)CNc1ccc(Cl)c(Cl)c1",
+                "score": 0.6666666666666666,
+                "sa": 1.7397412884703645,
+                "mw": 220.05499999999998,
+                "heavy": 13
+              },
+              {
+                "smiles": "O=C(O)Cc1ccccc1OC(F)(F)F",
+                "score": 0.6666666666666666,
+                "sa": 1.8837685034193008,
+                "mw": 220.14599999999993,
+                "heavy": 15
+              },
+              {
+                "smiles": "O=C1COC(Cc2cccc(Oc3ccc(OC(F)(F)F)cc3)c2)=N1",
+                "score": 0.6,
+                "sa": 2.6292228504778343,
+                "mw": 351.28,
+                "heavy": 25
+              },
+              {
+                "smiles": "O=C(O)COCC(=O)O",
+                "score": 0.5,
+                "sa": 1.9886019202690353,
+                "mw": 134.08700000000002,
+                "heavy": 9
+              },
+              {
+                "smiles": "CCCCOc1ccccc1-c1c(O)cccc1O",
+                "score": 0.5,
+                "sa": 1.9016976614732357,
+                "mw": 258.31699999999995,
+                "heavy": 19
+              },
+              {
+                "smiles": "COC(=O)Cc1cccc(OC(F)(F)F)c1",
+                "score": 0.5,
+                "sa": 1.8736046470835728,
+                "mw": 234.17299999999994,
+                "heavy": 16
+              },
+              {
+                "smiles": "O=C(O)COc1ccccc1-c1cc(Cl)ccc1F",
+                "score": 0.5,
+                "sa": 1.7569011931616743,
+                "mw": 280.682,
+                "heavy": 19
+              }
+            ]
+          },
+          "delta_final_minus_comparator": {
+            "n_generated": 0,
+            "n_valid": 8,
+            "validity": 0.0040000000000000036,
+            "unique_frac": 0.03590925655466959,
+            "int_diversity": -0.02294318490345071,
+            "heldout_nn_homing_mean": 0.01711921646461345,
+            "heldout_exact_copy_rate": 0.0,
+            "training_exact_copy_rate": 0.0,
+            "scaffold_mean": 0.056270186257918534,
+            "scaffold_zero_frac": -0.2310600001576696,
+            "scaffold_one_frac": 0.0,
+            "mean_sa": -0.05573299286508515,
+            "mean_mw": 35.39685617040507,
+            "corr_score_sa": -0.041319263932097006,
+            "corr_score_mw": 0.027224708788592955,
+            "scaffold_uniqueness": 0.03590925655466959,
+            "scaffold_int_diversity": -0.02680850352438746,
+            "murcko_diversity": 0.024365551425346077,
+            "n_high_score": 36,
+            "tiny_high_frac": -0.041666666666666664
+          }
+        },
+        "contrast_only": {
+          "moderate": {
+            "contrast_only": true,
+            "reference": "/data/chemiker/data/RAG/apistox/contact_contrast_bands.smi",
+            "reference_sha256": "7e6418d59d27afe723b39415c237e8eec5987c633c01684941af4f642b2ccadc",
+            "final": {
+              "n_generated": 2000,
+              "n_valid": 1987,
+              "validity": 0.9935,
+              "unique_frac": 0.9919476597886261,
+              "int_diversity": 0.8422378232662052,
+              "heldout_nn_homing_mean": 0.29338770548058907,
+              "heldout_exact_copy_rate": 0.0,
+              "training_exact_copy_rate": 0.0
+            },
+            "base": {
+              "n_generated": 2000,
+              "n_valid": 1978,
+              "validity": 0.989,
+              "unique_frac": 1.0,
+              "int_diversity": 0.8996616875291714,
+              "heldout_nn_homing_mean": 0.23051813873537305,
+              "heldout_exact_copy_rate": 0.0,
+              "training_exact_copy_rate": 0.0
+            }
+          },
+          "oral": {
+            "contrast_only": true,
+            "reference": "/data/chemiker/data/RAG/apistox/oral_strict.smi",
+            "reference_sha256": "2970c57348196e1f1c8883b33379f172175a62977cbe52e77e89f94c6c553f69",
+            "final": {
+              "n_generated": 2000,
+              "n_valid": 1987,
+              "validity": 0.9935,
+              "unique_frac": 0.9919476597886261,
+              "int_diversity": 0.8422378232662052,
+              "heldout_nn_homing_mean": 0.20453561271660126,
+              "heldout_exact_copy_rate": 0.0,
+              "training_exact_copy_rate": 0.0
+            },
+            "base": {
+              "n_generated": 2000,
+              "n_valid": 1978,
+              "validity": 0.989,
+              "unique_frac": 1.0,
+              "int_diversity": 0.8996616875291714,
+              "heldout_nn_homing_mean": 0.18345353385642071,
+              "heldout_exact_copy_rate": 0.0,
+              "training_exact_copy_rate": 0.0
+            }
+          }
+        }
+      }
+    }
+  },
+  "base_sample_identical_across_cases": {
+    "identical": true,
+    "sha256": "20f2cc16b9494baad4035628b164601fdf23d07342a20ee11b6a586d31b0c9c6",
+    "note": "final/base/comparator x 2 cases = 6 sample files; the BASE sample is byte-identical across cases (same frozen base model + seed 20260906 + N=2000)."
+  },
+  "verification_all_pass": true
+}
