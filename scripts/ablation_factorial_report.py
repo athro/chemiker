@@ -27,6 +27,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -39,6 +40,29 @@ BOOTSTRAP_SEED = 20260908               # PREDECLARED (no Date/random); reproduc
 N_BOOT = 2000
 CI = (2.5, 97.5)
 CELLS = ('y00', 'y10', 'y01', 'y11')
+
+# ---- FROZEN generation protocol recorded in every held-out report (evaluator constants) ----
+GEN_SEED_EXPECTED = 20260906            # eval/generation seed (distinct from the TRAINING seed)
+CHUNK_EXPECTED = 32
+GEN_PROTOCOL_EXPECTED = {'temperature': 1.0, 'top_k': 0, 'top_p': 1.0}
+
+# ---- per-case PINNED reference/panel/comparator hashes (the aggregator does not trust the spec) ----
+PINS = {
+    'B': {'panel_sha': '3119ac5027f34972c89c98d6b0d815fc8a24d18ae7c25b39cae81f66c75a3189',
+          'ref_sha': 'e813670b1e1ffe1228e926700f887d150c5def614043a4e4a660ecb22e3be591',
+          'comp_model_sha': '7abf30be30fa604ea8219b986a97f3af3b9a75ee9032d3c595a55952d82049b3',
+          'comp_vocab_sha': '46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96'},
+    'A': {'panel_sha': 'ce57204453f51107cd52fde7f8754a7a1deb7ed14a6db3c534a4b0c9b9ed5d1b',
+          'ref_sha': 'c46d81f849312163b85263824c681bd9efb48cee955868b9df97d7beacb37712',
+          'comp_model_sha': '50378a6bd189abd203c84bf2caa1114fb18276acd6a0a99dec13bbc08ca2fc9b',
+          'comp_vocab_sha': '46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96'},
+}
+# every final/base/comparator metric block must carry these before a cell is averaged (completeness).
+REQUIRED_METRIC_KEYS = ('scaffold_mean', 'mean_sa', 'validity', 'unique_frac', 'int_diversity',
+                        'murcko_diversity', 'mean_mw', 'scaffold_zero_frac', 'scaffold_one_frac',
+                        'n_high_score', 'tiny_high_frac', 'corr_score_sa', 'corr_score_mw',
+                        'heldout_nn_homing_mean', 'heldout_exact_copy_rate',
+                        'training_exact_copy_rate', 'gaming_fail')
 
 # cell -> committed objectives config (ties run identity to the exact reviewed one-knob config).
 CELL_CONFIG = {
@@ -70,33 +94,109 @@ def _obj_sha(case, cell):
     return _sha256(REPO / CELL_CONFIG[(case, cell)])
 
 
-# ---------------------------------------------------------------- fail-closed validation (Pi #7)
-def validate_cell(case, cell, seed, complete, heldout, model_sha_disk, sample_sha_disk,
-                  expected_model_sha, expected_sample_sha):
-    """Raise ValueError on ANY protocol / seed / base / N / cell-map / hash mismatch."""
-    ri = complete.get('run_identity', {})
-    fp = heldout.get('frozen_protocol', {})
-    errs = []
-    if model_sha_disk != expected_model_sha:
-        errs.append(f'model sha {model_sha_disk} != expected {expected_model_sha}')
-    if sample_sha_disk != expected_sample_sha:
-        errs.append(f'final-sample sha {sample_sha_disk} != expected {expected_sample_sha}')
-    if ri.get('seed') != seed:
-        errs.append(f'training seed {ri.get("seed")} != expected {seed}')
-    if ri.get('base_sha256') != BASE_SHA_EXPECTED:
-        errs.append(f'base sha {ri.get("base_sha256")} != expected {BASE_SHA_EXPECTED}')
-    got_obj, exp_obj = ri.get('objectives_sha256'), _obj_sha(case, cell)
-    if got_obj != exp_obj:
-        errs.append(f'cell-map: objectives sha {got_obj} != expected {exp_obj} for {case}/{cell}')
-    opt = ri.get('opt', {})
-    for k, v in OPT_EXPECTED.items():
-        if opt.get(k) != v:
-            errs.append(f'opt.{k} {opt.get(k)} != expected {v}')
+# ---------------------------------------------------------------- fail-closed cross-linking (Pi 22:27)
+def _load(path):
+    return json.loads(Path(path).read_text())
+
+
+def _config_has_scaffold(case, cell):
+    names = {o['name'] for o in yaml.safe_load((REPO / CELL_CONFIG[(case, cell)]).read_text())['objectives']}
+    return ('uv_scaffold' in names) or ('bee_scaffold' in names)
+
+
+def crosslink_cell(spec):
+    """Independently cross-link ONE cell's on-disk artifacts to its COMPLETE / PUBLISHED / launch-
+    manifest / held-out evidence and to the PINNED protocol — NOT to spec-supplied hashes (Pi 22:27).
+    Returns the loaded held-out report; raises ValueError naming EVERY failing link (fail-closed).
+
+    spec keys: case, cell, seed, expected_commit, expected_tag, model, final_sample, base_sample,
+               comparator_sample, complete, published, launch_manifest, heldout.
+    """
+    case, cell, seed = spec['case'], spec['cell'], spec['seed']
+    pins = PINS[case]
+    complete, published = _load(spec['complete']), _load(spec['published'])
+    lm, he = _load(spec['launch_manifest']), _load(spec['heldout'])
+    rsha = he.get('sha256') or {}
+    csha = complete.get('sha256') or {}
+    comp_block = he.get('comparator_no_scaffold') or {}
+    ri = complete.get('run_identity') or {}
+    fp = he.get('frozen_protocol') or {}
+    e = []
+
+    # (5) COMPLETENESS — status + all required metric keys; a REPORT_INCOMPLETE/partial cell is rejected.
+    if complete.get('status') != 'COMPLETE':
+        e.append(f'completeness: COMPLETE.status={complete.get("status")!r} != COMPLETE')
+    if published.get('status') != 'PUBLISHED':
+        e.append(f'completeness: PUBLISHED.status={published.get("status")!r} != PUBLISHED')
+    for name, blk in (('final', he.get('final')), ('base', he.get('base')),
+                      ('comparator', comp_block.get('metrics'))):
+        miss = [k for k in REQUIRED_METRIC_KEYS if k not in (blk or {})]
+        if not blk or miss:
+            e.append(f'completeness: {name} block missing {miss or "entirely"}')
+
+    # (1) ON-DISK HASH MATCH + (2) EVIDENCE CROSS-LINK — model .pt and the N=2000 samples.
+    disk_model = _sha256(spec['model'])
+    if disk_model != rsha.get('final_model'):
+        e.append(f'ondisk-model: disk {disk_model[:12]} != report.final_model {str(rsha.get("final_model"))[:12]}')
+    if disk_model != csha.get('model_pt'):
+        e.append(f'evidence-model: disk {disk_model[:12]} != COMPLETE.sha256.model_pt {str(csha.get("model_pt"))[:12]}')
+    disk_fsample = _sha256(spec['final_sample'])
+    if disk_fsample != rsha.get('final_sample'):
+        e.append('ondisk-sample: final-sample disk != report.sha256.final_sample')
+    if spec.get('base_sample') and _sha256(spec['base_sample']) != rsha.get('base_sample'):
+        e.append('ondisk-sample: base-sample disk != report.sha256.base_sample')
+    if spec.get('comparator_sample') and _sha256(spec['comparator_sample']) != comp_block.get('sample_sha256'):
+        e.append('ondisk-sample: comparator-sample disk != report comparator sample_sha256')
+
+    # (2) COMPARATOR must be the PINNED no-scaffold model+vocab.
+    if comp_block.get('model_sha256') != pins['comp_model_sha']:
+        e.append('comparator: model sha != pinned no-scaffold comparator')
+    if comp_block.get('vocab_sha256') != pins['comp_vocab_sha']:
+        e.append('comparator: vocab sha != pinned comparator vocab')
+
+    # (3) PROTOCOL — eval seed / N / chunk / sampling + reference + panel hashes (all vs PINNED).
+    if fp.get('seed') != GEN_SEED_EXPECTED:
+        e.append(f'protocol: eval seed {fp.get("seed")} != {GEN_SEED_EXPECTED}')
     if fp.get('n') != N_EXPECTED:
-        errs.append(f'generation N {fp.get("n")} != expected {N_EXPECTED}')
-    if errs:
-        raise ValueError(f'FATAL cell integrity [{case}/{cell} seed {seed}]: ' + '; '.join(errs))
-    return True
+        e.append(f'protocol: N {fp.get("n")} != {N_EXPECTED}')
+    if fp.get('chunk') != CHUNK_EXPECTED:
+        e.append(f'protocol: chunk {fp.get("chunk")} != {CHUNK_EXPECTED}')
+    if fp.get('generation') != GEN_PROTOCOL_EXPECTED:
+        e.append('protocol: generation sampling != frozen {temperature:1.0,top_k:0,top_p:1.0}')
+    if rsha.get('scaffolds') != pins['panel_sha']:
+        e.append('protocol: BRICS panel sha != pinned frozen panel')
+    if rsha.get('training_reference') != pins['ref_sha']:
+        e.append('protocol: RAG reference sha != pinned reference')
+
+    # (4) IDENTITY — training seed / base / commit / tag + cell-label ↔ config ↔ manifest.
+    if ri.get('seed') != seed:
+        e.append(f'identity: training seed {ri.get("seed")} != declared {seed}')
+    if ri.get('base_sha256') != BASE_SHA_EXPECTED:
+        e.append('identity: base sha != pinned Stage-1 base')
+    for k, v in OPT_EXPECTED.items():
+        if (ri.get('opt') or {}).get(k) != v:
+            e.append(f'protocol: opt.{k} {(ri.get("opt") or {}).get(k)} != {v}')
+    if ri.get('objectives_sha256') != _obj_sha(case, cell):
+        e.append(f'cellmap: COMPLETE objectives sha != committed {case}/{cell} config')
+    exp_commit = spec.get('expected_commit')
+    if exp_commit:
+        if ri.get('git_commit') != exp_commit:
+            e.append('identity: COMPLETE git_commit != expected')
+        if lm.get('commit') != exp_commit:
+            e.append('identity: launch-manifest commit != expected')
+        if lm.get('tag_commit') != exp_commit:
+            e.append('identity: launch-manifest tag_commit != expected')
+    if spec.get('expected_tag') and lm.get('authorized_tag') != spec['expected_tag']:
+        e.append(f'identity: manifest authorized_tag {lm.get("authorized_tag")!r} != expected')
+    if lm.get('ablation_cell') not in (None, cell):
+        e.append(f'cellmap: manifest ablation_cell {lm.get("ablation_cell")!r} != declared {cell}')
+    s_on = cell in ('y10', 'y11')
+    if _config_has_scaffold(case, cell) != s_on:
+        e.append(f'cellmap: cell {cell} S-on={s_on} but its config scaffold-objective={not s_on}')
+
+    if e:
+        raise ValueError(f'FATAL cell integrity [{case}/{cell} seed {seed}]: ' + '; '.join(e))
+    return he
 
 
 # ---------------------------------------------------------------- factorial arithmetic (Pi #4)
@@ -195,17 +295,15 @@ def _cell_metric(heldout, key):
 
 
 def build_seed_report(case, seed, cells_spec, do_bootstrap=True):
-    """cells_spec[cell] = {complete, heldout, model, sample, panel, model_sha, sample_sha}."""
+    """cells_spec[cell] = full crosslink spec (see crosslink_cell) + 'panel' path for bootstrap.
+    Every cell is cross-linked to its on-disk + COMPLETE/PUBLISHED/manifest evidence BEFORE any
+    number is read; a failing cell raises (fail-closed) and no contrasts are emitted for the seed."""
     loaded, arrays = {}, {}
     for cell in CELLS:
-        c = cells_spec[cell]
-        complete = json.loads(Path(c['complete']).read_text())
-        heldout = json.loads(Path(c['heldout']).read_text())
-        validate_cell(case, cell, seed, complete, heldout,
-                      _sha256(c['model']), _sha256(c['sample']), c['model_sha'], c['sample_sha'])
-        loaded[cell] = heldout
+        c = {**cells_spec[cell], 'case': case, 'cell': cell, 'seed': seed}
+        loaded[cell] = crosslink_cell(c)
         if do_bootstrap:
-            arrays[cell] = percell_arrays(_read_smiles(c['sample']), _panel_frags(c['panel']))
+            arrays[cell] = percell_arrays(_read_smiles(c['final_sample']), _panel_frags(c['panel']))
     out = {'case': case, 'seed': seed, 'absolute_cells': {}, 'contrasts': {}, 'bootstrap': {}}
     for cell in CELLS:
         out['absolute_cells'][cell] = {

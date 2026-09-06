@@ -11,9 +11,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+import hashlib
+import json
+
 from scripts.ablation_factorial_report import (
-    simple_effects, bootstrap_diff, bootstrap_interaction, validate_cell,
-    BASE_SHA_EXPECTED, OPT_EXPECTED, N_EXPECTED, _obj_sha,
+    simple_effects, bootstrap_diff, bootstrap_interaction, crosslink_cell,
+    BASE_SHA_EXPECTED, OPT_EXPECTED, N_EXPECTED, GEN_SEED_EXPECTED, CHUNK_EXPECTED,
+    GEN_PROTOCOL_EXPECTED, PINS, REQUIRED_METRIC_KEYS, _obj_sha,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -125,34 +129,160 @@ def test_bootstrap_is_deterministic_for_fixed_seed():
     assert bi == bootstrap_interaction({'y00': a, 'y10': b, 'y01': a, 'y11': b}, seed=3)
 
 
-def _good_complete(seed):
-    return {'run_identity': {'seed': seed, 'base_sha256': BASE_SHA_EXPECTED,
-                             'objectives_sha256': _obj_sha('B', 'y10'), 'opt': dict(OPT_EXPECTED)}}
+# ---- cross-linking fixture: a fully-consistent Case-B y10 (S-on) cell on disk ------------------
+COMMIT = 'a' * 40
+TAG = 'case_b_scaffoldonly_authorized'
+SEED_TRAIN = 20260905
 
 
-def test_validate_cell_happy_path():
-    assert validate_cell('B', 'y10', 20260905, _good_complete(20260905),
-                         {'frozen_protocol': {'n': N_EXPECTED}}, 'M', 'S', 'M', 'S')
+def _metric_block():
+    return {k: (False if k == 'gaming_fail' else 0.5) for k in REQUIRED_METRIC_KEYS}
 
 
-@pytest.mark.parametrize('mutate', ['seed', 'base', 'n', 'cellmap', 'opt', 'model_sha', 'sample_sha'])
-def test_validate_cell_fail_closed(mutate):
-    comp, held = _good_complete(20260905), {'frozen_protocol': {'n': N_EXPECTED}}
-    args = dict(case='B', cell='y10', seed=20260905, complete=comp, heldout=held,
-                model_sha_disk='M', sample_sha_disk='S', expected_model_sha='M', expected_sample_sha='S')
-    if mutate == 'seed':
-        comp['run_identity']['seed'] = 20270101
-    elif mutate == 'base':
-        comp['run_identity']['base_sha256'] = 'deadbeef'
-    elif mutate == 'n':
-        held['frozen_protocol']['n'] = 1000
-    elif mutate == 'cellmap':
-        comp['run_identity']['objectives_sha256'] = _obj_sha('B', 'y11')   # wrong cell's config
-    elif mutate == 'opt':
-        comp['run_identity']['opt']['steps'] = 150
-    elif mutate == 'model_sha':
-        args['expected_model_sha'] = 'other'
-    elif mutate == 'sample_sha':
-        args['expected_sample_sha'] = 'other'
+def _sha(p):
+    return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def make_cell(tmp, case='B', cell='y10'):
+    """Write a valid, internally cross-linked cell; return (spec, paths) for later mutation."""
+    p = {n: tmp / n for n in ('model.pt', 'final.smi', 'base.smi', 'comp.smi',
+                              'complete.json', 'published.json', 'manifest.json', 'heldout.json')}
+    p['model.pt'].write_bytes(b'MODEL-' + cell.encode())
+    p['final.smi'].write_text('CCO\nc1ccccc1\n')
+    p['base.smi'].write_text('CCN\nCCC\n')
+    p['comp.smi'].write_text('CCCO\nCCOC\n')
+    hm, hf, hb, hc = (_sha(p['model.pt']), _sha(p['final.smi']), _sha(p['base.smi']), _sha(p['comp.smi']))
+    pins = PINS[case]
+    p['complete.json'].write_text(json.dumps({
+        'status': 'COMPLETE', 'sha256': {'model_pt': hm},
+        'run_identity': {'seed': SEED_TRAIN, 'base_sha256': BASE_SHA_EXPECTED,
+                         'objectives_sha256': _obj_sha(case, cell), 'git_commit': COMMIT,
+                         'opt': dict(OPT_EXPECTED)}}))
+    p['published.json'].write_text(json.dumps({'status': 'PUBLISHED', 'launch_manifest_sha256': 'x'}))
+    p['manifest.json'].write_text(json.dumps({
+        'commit': COMMIT, 'tag_commit': COMMIT, 'authorized_tag': TAG, 'ablation_cell': cell}))
+    p['heldout.json'].write_text(json.dumps({
+        'frozen_protocol': {'n': N_EXPECTED, 'seed': GEN_SEED_EXPECTED, 'chunk': CHUNK_EXPECTED,
+                            'generation': dict(GEN_PROTOCOL_EXPECTED)},
+        'sha256': {'final_model': hm, 'final_sample': hf, 'base_sample': hb,
+                   'scaffolds': pins['panel_sha'], 'training_reference': pins['ref_sha']},
+        'final': _metric_block(), 'base': _metric_block(),
+        'comparator_no_scaffold': {'model_sha256': pins['comp_model_sha'],
+                                   'vocab_sha256': pins['comp_vocab_sha'], 'sample_sha256': hc,
+                                   'metrics': _metric_block()}}))
+    spec = {'case': case, 'cell': cell, 'seed': SEED_TRAIN,
+            'expected_commit': COMMIT, 'expected_tag': TAG,
+            'model': str(p['model.pt']), 'final_sample': str(p['final.smi']),
+            'base_sample': str(p['base.smi']), 'comparator_sample': str(p['comp.smi']),
+            'complete': str(p['complete.json']), 'published': str(p['published.json']),
+            'launch_manifest': str(p['manifest.json']), 'heldout': str(p['heldout.json'])}
+    return spec, p
+
+
+def _edit(path, fn):
+    d = json.loads(Path(path).read_text())
+    fn(d)
+    Path(path).write_text(json.dumps(d))
+
+
+def test_crosslink_happy_path(tmp_path):
+    spec, _ = make_cell(tmp_path)
+    he = crosslink_cell(spec)                    # returns the loaded report, no raise
+    assert he['final']['scaffold_mean'] == 0.5
+
+
+# one mutation per cross-link (Pi 22:27: "mutation tests for each link")
+def _m_ondisk_model(spec, p):
+    p['model.pt'].write_bytes(b'TAMPERED')                                    # disk != recorded
+
+
+def _m_ondisk_final_sample(spec, p):
+    p['final.smi'].write_text('CCO\nCCO\nDIFFERENT\n')                         # disk != report
+
+
+def _m_evidence_model(spec, p):
+    _edit(p['complete.json'], lambda d: d['sha256'].update(model_pt='b' * 64))  # COMPLETE != disk
+
+
+def _m_comparator_model(spec, p):
+    _edit(p['heldout.json'], lambda d: d['comparator_no_scaffold'].update(model_sha256='b' * 64))
+
+
+def _m_comparator_vocab(spec, p):
+    _edit(p['heldout.json'], lambda d: d['comparator_no_scaffold'].update(vocab_sha256='b' * 64))
+
+
+def _m_eval_seed(spec, p):
+    _edit(p['heldout.json'], lambda d: d['frozen_protocol'].update(seed=111))
+
+
+def _m_wrong_N(spec, p):
+    _edit(p['heldout.json'], lambda d: d['frozen_protocol'].update(n=1000))
+
+
+def _m_protocol_sampling(spec, p):
+    _edit(p['heldout.json'], lambda d: d['frozen_protocol']['generation'].update(temperature=0.7))
+
+
+def _m_panel_sha(spec, p):
+    _edit(p['heldout.json'], lambda d: d['sha256'].update(scaffolds='b' * 64))
+
+
+def _m_reference_sha(spec, p):
+    _edit(p['heldout.json'], lambda d: d['sha256'].update(training_reference='b' * 64))
+
+
+def _m_commit(spec, p):
+    _edit(p['complete.json'], lambda d: d['run_identity'].update(git_commit='c' * 40))
+
+
+def _m_tag(spec, p):
+    _edit(p['manifest.json'], lambda d: d.update(authorized_tag='wrong_tag'))
+
+
+def _m_manifest_cell(spec, p):
+    _edit(p['manifest.json'], lambda d: d.update(ablation_cell='y00'))
+
+
+def _m_training_seed(spec, p):
+    _edit(p['complete.json'], lambda d: d['run_identity'].update(seed=20991231))
+
+
+def _m_base_sha(spec, p):
+    _edit(p['complete.json'], lambda d: d['run_identity'].update(base_sha256='d' * 64))
+
+
+def _m_opt(spec, p):
+    _edit(p['complete.json'], lambda d: d['run_identity']['opt'].update(steps=150))
+
+
+def _m_cellmap_objsha(spec, p):
+    _edit(p['complete.json'], lambda d: d['run_identity'].update(objectives_sha256=_obj_sha('B', 'y11')))
+
+
+def _m_status_incomplete(spec, p):
+    _edit(p['complete.json'], lambda d: d.update(status='RUNNING'))
+
+
+def _m_published_status(spec, p):
+    _edit(p['published.json'], lambda d: d.update(status='ROLLED_BACK'))
+
+
+def _m_missing_metric(spec, p):
+    _edit(p['heldout.json'], lambda d: d['final'].pop('scaffold_mean'))
+
+
+MUTATIONS = [
+    _m_ondisk_model, _m_ondisk_final_sample, _m_evidence_model, _m_comparator_model,
+    _m_comparator_vocab, _m_eval_seed, _m_wrong_N, _m_protocol_sampling, _m_panel_sha,
+    _m_reference_sha, _m_commit, _m_tag, _m_manifest_cell, _m_training_seed, _m_base_sha,
+    _m_opt, _m_cellmap_objsha, _m_status_incomplete, _m_published_status, _m_missing_metric,
+]
+
+
+@pytest.mark.parametrize('mutate', MUTATIONS, ids=[m.__name__[3:] for m in MUTATIONS])
+def test_crosslink_rejects_each_broken_link(tmp_path, mutate):
+    spec, p = make_cell(tmp_path)
+    mutate(spec, p)
     with pytest.raises(ValueError):
-        validate_cell(**args)
+        crosslink_cell(spec)
