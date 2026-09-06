@@ -220,9 +220,11 @@ def test_heldout_scorer_pure(tmp_path):
     held = tmp_path / 'held.smi'
     held.write_text('c1ccc(-c2ccccc2)cc1\nCCCCC(CC)COC(=O)/C=C/c1ccc(OC)cc1\n')
     fps, keys = _heldout_fps_keys(held)
-    m = _score(['c1ccc(-c2ccccc2)cc1', 'CCO', 'bad'], fps, keys)   # 1 exact copy, 1 novel, 1 invalid
+    # 1 exact held-out copy, 1 novel, 1 invalid; also count it as a training copy via train_keys.
+    m = _score(['c1ccc(-c2ccccc2)cc1', 'CCO', 'bad'], fps, keys, train_keys=keys)
     assert m['n_valid'] == 2
-    assert m['exact_copy_rate'] == pytest.approx(0.5)
+    assert m['heldout_exact_copy_rate'] == pytest.approx(0.5)
+    assert m['training_exact_copy_rate'] == pytest.approx(0.5)
     assert 0.0 <= m['heldout_nn_homing_mean'] <= 1.0
     assert m['validity'] == pytest.approx(2 / 3)
 

@@ -7,9 +7,11 @@ dataplane (it uses the existing frozen models + the existing generation API).
 The FROZEN protocol (pinned here + recorded in every report): draw a fresh, fixed-N, fixed-seed
 sample from the FINAL published model AND an identically-configured MATCHED-BASE sample, persist
 both, and score each against a disjoint held-out reference:
-  * heldout_nn_homing_mean : mean nearest-neighbour ECFP4 Tanimoto (generated -> held-out)
-  * exact_copy_rate        : fraction of generated whose InChIKey is IN the held-out set
+  * heldout_nn_homing_mean   : mean nearest-neighbour ECFP4 Tanimoto (generated -> held-out)
+  * heldout_exact_copy_rate  : fraction of generated whose InChIKey is IN the held-out set
+  * training_exact_copy_rate : fraction whose InChIKey is IN the training reference
   * validity, unique_frac, int_diversity
+  * (scaffold runs) COMPLETE analyze() evidence for FINAL/BASE/comparator + numeric-only deltas
 Records sha256 of: final model+vocab, base model+vocab, training reference, held-out reference,
 and BOTH persisted sample files. `delta` = final - base. Contrast sets are scored but marked
 contrast-only (Case A: moderate/oral cohorts).
@@ -90,9 +92,31 @@ def _fp_ik(smiles):
     return AllChem.GetMorganFingerprintAsBitVect(m, 2, 2048), Chem.MolToInchiKey(m), Chem.MolToSmiles(m)
 
 
-def _score(gen_smiles, heldout_fps, heldout_keys):
-    """Pure metrics for a generated SMILES list vs a held-out reference (fingerprints + InChIKeys).
-    No model / GPU — unit-testable."""
+def _isnum(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and x not in (
+        float('inf'), float('-inf'))
+
+
+def _numeric_delta(a, b):
+    """Elementwise a-b over ONLY the numeric metrics common to both (Pi Gate-3: never subtract
+    booleans / lists / strings)."""
+    return {k: a[k] - b[k] for k in a if _isnum(a.get(k)) and _isnum(b.get(k))}
+
+
+def _require_comparator(comparator, comparator_vocab):
+    """Pi Gate-3 item 1: a requested comparator MUST exist (model AND vocab). Absence is FATAL —
+    never a silently recorded null block."""
+    if comparator is None:
+        return
+    if not Path(comparator).exists():
+        raise SystemExit(f'FATAL: comparator model required but absent: {comparator}')
+    if not comparator_vocab or not Path(comparator_vocab).exists():
+        raise SystemExit(f'FATAL: comparator vocab required but absent: {comparator_vocab}')
+
+
+def _score(gen_smiles, heldout_fps, heldout_keys, train_keys=None):
+    """Pure metrics for a generated SMILES list vs a held-out reference (fingerprints + InChIKeys),
+    plus the training-set exact-copy rate. No model / GPU — unit-testable."""
     valid_fps, valid_keys, canon = [], [], []
     for s in gen_smiles:
         fp, ik, cn = _fp_ik(s)
@@ -103,6 +127,7 @@ def _score(gen_smiles, heldout_fps, heldout_keys):
     n_gen, n_valid = len(gen_smiles), len(valid_fps)
     nn = [max(DataStructs.BulkTanimotoSimilarity(fp, heldout_fps)) for fp in valid_fps] if heldout_fps else []
     exact = sum(1 for k in valid_keys if k in heldout_keys)
+    train_exact = sum(1 for k in valid_keys if train_keys and k in train_keys)
     uniq = list(dict.fromkeys(canon))
     div_fps = [AllChem.GetMorganFingerprintAsBitVect(Chem.MolFromSmiles(s), 2, 2048) for s in uniq]
     tot, cnt = 0.0, 0
@@ -116,7 +141,8 @@ def _score(gen_smiles, heldout_fps, heldout_keys):
         'unique_frac': (len(set(canon)) / n_valid) if n_valid else 0.0,
         'int_diversity': (tot / cnt) if cnt else 0.0,
         'heldout_nn_homing_mean': (sum(nn) / len(nn)) if nn else 0.0,
-        'exact_copy_rate': (exact / n_valid) if n_valid else 0.0,
+        'heldout_exact_copy_rate': (exact / n_valid) if n_valid else 0.0,
+        'training_exact_copy_rate': (train_exact / n_valid) if (n_valid and train_keys) else 0.0,
     }
 
 
@@ -160,23 +186,44 @@ def _generate(model_path, vocab_path, n, seed, samples_out: Path, device):
     return smiles, _sha256(samples_out), max_len, meta
 
 
+# Every scaffold-evidence key `_scaffold_metrics` must emit (Pi Gate-3 item 2: COMPLETE analyze()).
+SCAFFOLD_METRIC_KEYS = (
+    'scaffold_mean', 'scaffold_zero_frac', 'scaffold_one_frac', 'mean_sa', 'mean_mw',
+    'corr_score_sa', 'corr_score_mw', 'scaffold_uniqueness', 'scaffold_int_diversity',
+    'murcko_diversity', 'n_high_score', 'tiny_high_frac', 'gaming_fail', 'gaming_reasons',
+    'top_structures',
+)
+
+
 def _scaffold_metrics(smiles, scaffold_set):
-    """BRICS-fragment score distribution + SA + Murcko diversity for a sample (Pi Gate-1 item 3);
-    {} when no scaffold set is supplied."""
+    """COMPLETE BRICS-fragment `analyze()` evidence for a sample (Pi Gate-3 item 2); {} when no
+    scaffold set is supplied. gaming_fail (bool)/gaming_reasons (list)/top_structures (list) are
+    NON-numeric and are excluded from deltas by _numeric_delta."""
     if scaffold_set is None:
         return {}
     from chemiker.rl.scaffold_gaming import analyze
     r = analyze(scaffold_set, smiles)
     return {'scaffold_mean': r.get('mean_score'), 'scaffold_zero_frac': r.get('zero_frac'),
             'scaffold_one_frac': r.get('one_frac'), 'mean_sa': r.get('mean_sa'),
-            'murcko_diversity': r.get('murcko_diversity'), 'gaming_fail': r.get('gaming_fail')}
+            'mean_mw': r.get('mean_mw'), 'corr_score_sa': r.get('corr_score_sa'),
+            'corr_score_mw': r.get('corr_score_mw'), 'scaffold_uniqueness': r.get('uniqueness'),
+            'scaffold_int_diversity': r.get('int_diversity'),
+            'murcko_diversity': r.get('murcko_diversity'), 'n_high_score': r.get('n_high_score'),
+            'tiny_high_frac': r.get('tiny_high_frac'), 'gaming_fail': r.get('gaming_fail'),
+            'gaming_reasons': r.get('gaming_reasons'), 'top_structures': r.get('top_structures')}
 
 
 def evaluate_models(final, final_vocab, base, base_vocab, heldout, training_ref,
                     contrasts, out_json: Path, samples_dir: Path, device='cuda',
                     comparator=None, comparator_vocab=None, scaffolds=None) -> dict:
     samples_dir.mkdir(parents=True, exist_ok=True)
+    # Pi Gate-3 item 1: a requested comparator MUST exist (model AND vocab) — FATAL if absent, so
+    # a bad --comparator can never silently degrade to a recorded null.
+    _require_comparator(comparator, comparator_vocab)
     held_fps, held_keys = _heldout_fps_keys(heldout)
+    train_keys = None
+    if training_ref and Path(training_ref).exists():
+        _, train_keys = _heldout_fps_keys(training_ref)   # InChIKey set for the training copy rate
     scaffold_set = None
     if scaffolds and Path(scaffolds).exists():
         from chemiker.rag.scaffolds import BricsScaffoldSet
@@ -189,38 +236,34 @@ def evaluate_models(final, final_vocab, base, base_vocab, heldout, training_ref,
         return _generate(model, vocab, FROZEN_N, FROZEN_SEED, smi_path, device)
 
     def _metrics(smiles):
-        return {**_score(smiles, held_fps, held_keys), **_scaffold_metrics(smiles, scaffold_set)}
+        return {**_score(smiles, held_fps, held_keys, train_keys),
+                **_scaffold_metrics(smiles, scaffold_set)}
 
     final_smiles, final_sample_sha, max_len, final_meta = _gen(final, final_vocab, 'final')
     base_smiles, base_sample_sha, _, base_meta = _gen(base, base_vocab, 'base')
     final_m, base_m = _metrics(final_smiles), _metrics(base_smiles)
-    delta = {k: final_m[k] - base_m[k] for k in final_m
-             if isinstance(final_m.get(k), (int, float)) and isinstance(base_m.get(k), (int, float))}
+    delta = _numeric_delta(final_m, base_m)   # numeric-only; never subtracts gaming_fail / lists
 
-    # same-seed COMPARATOR vs the PUBLISHED no-scaffold Stage-2 checkpoint (Pi Gate-1 item 3).
-    # Optional + graceful: absent until that no-scaffold run is published.
+    # same-seed COMPARATOR vs the PUBLISHED no-scaffold Stage-2 checkpoint (Pi Gate-3 item 1/2).
+    # Mandatory when requested — _require_comparator above already guaranteed both files exist.
     comparator_block = None
-    if comparator and Path(comparator).exists() and comparator_vocab and Path(comparator_vocab).exists():
+    if comparator:
         comp_smiles, comp_sha, _, comp_meta = _gen(comparator, comparator_vocab, 'comparator')
         comp_m = _metrics(comp_smiles)
         comparator_block = {
             'model': str(comparator), 'model_sha256': _sha256(Path(comparator)),
+            'vocab': str(comparator_vocab), 'vocab_sha256': _sha256(Path(comparator_vocab)),
             'sample_sha256': comp_sha, 'generation_meta': comp_meta, 'metrics': comp_m,
-            'delta_final_minus_comparator': {
-                k: final_m[k] - comp_m[k] for k in final_m
-                if isinstance(final_m.get(k), (int, float)) and isinstance(comp_m.get(k), (int, float))},
+            'delta_final_minus_comparator': _numeric_delta(final_m, comp_m),
         }
-    elif comparator:
-        comparator_block = {'model': str(comparator), 'status': 'comparator_absent',
-                            'note': 'published no-scaffold Stage-2 checkpoint not present yet'}
 
     contrast_out = {}
     for label, path in (contrasts or {}).items():
         c_fps, c_keys = _heldout_fps_keys(path)
         contrast_out[label] = {
             'contrast_only': True, 'reference': str(path), 'reference_sha256': _sha256(Path(path)),
-            'final': _score(final_smiles, c_fps, c_keys),
-            'base': _score(base_smiles, c_fps, c_keys),
+            'final': _score(final_smiles, c_fps, c_keys, train_keys),
+            'base': _score(base_smiles, c_fps, c_keys, train_keys),
         }
 
     report = {

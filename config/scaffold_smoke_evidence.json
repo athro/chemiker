@@ -1,0 +1,168 @@
+{
+  "manifest": "scaffold_smoke_evidence",
+  "note": "Compact provenance of the ALREADY-GREEN scaffold matching smokes (Pi Gate-3 item 3). Smokes were NOT rerun; hashes/numbers copied from the titan smoke dirs. Pilot commit d35e10b.",
+  "reviewed_commit_at_smoke": "d35e10b",
+  "source": "already-green scaffold smokes on titan (NOT rerun)",
+  "cases": {
+    "case_b_uv_scaffold": {
+      "dir": "/data/chemiker/data/case_b_scaffold/smoke_fr5erCUS",
+      "sha256": {
+        "smoke_manifest.json": "24779108437b19e02e03a86fd2bc021502363893d7f3a85b0314f8faf1e2d90c",
+        "smoke_manifest.json.scaffold_gaming.json": "c8f85a97b270b2844e407c11843a6d89e03ed2af83ef08893ebd205b61298aa8",
+        "smoke.log": "616183d820cb812df4ecf0d34b2d5d9138be11cb38c8a48eb0e441f8c02560e3"
+      },
+      "smoke_status": "PASS",
+      "smoke_label": "case_b_uv_scaffold_all_soft",
+      "gate_ok": true,
+      "gate_reasons": [],
+      "expected_step_size": 32,
+      "last_step": 5,
+      "terminal_counts": {
+        "total": 32,
+        "valid": 32,
+        "invalid": 0,
+        "validity": 1.0
+      },
+      "first_vs_last": {
+        "first": {
+          "mean_score": 0.06877705627705628,
+          "zero_frac": 0.65625,
+          "one_frac": 0.0,
+          "mean_sa": 3.3142137467211787,
+          "mean_mw": 430.60743750000006,
+          "uniqueness": 1.0,
+          "int_diversity": 0.9022076998199742,
+          "murcko_diversity": 0.8125
+        },
+        "last": {
+          "mean_score": 0.07571924603174603,
+          "zero_frac": 0.625,
+          "one_frac": 0.0,
+          "mean_sa": 3.0361077837578407,
+          "mean_mw": 359.12228125000007,
+          "uniqueness": 1.0,
+          "int_diversity": 0.8914141272283259,
+          "murcko_diversity": 0.90625
+        }
+      },
+      "last_gaming_reasons": [],
+      "top_structures": [
+        {
+          "smiles": "CC(C)(C)c1ccc(-c2noc(C3CCCN3)n2)cc1",
+          "score": 0.5,
+          "sa": 2.7261897165132254,
+          "mw": 271.3639999999999,
+          "heavy": 20
+        },
+        {
+          "smiles": "C=C(NCC(N)C(C)c1c[nH]c2ccccc12)OC(C)(C)C",
+          "score": 0.25,
+          "sa": 3.5035220175678274,
+          "mw": 301.4340000000001,
+          "heavy": 22
+        },
+        {
+          "smiles": "NCc1ccc(C(=O)NCC(F)F)o1",
+          "score": 0.2,
+          "sa": 2.487170059376348,
+          "mw": 204.17599999999996,
+          "heavy": 14
+        },
+        {
+          "smiles": "CCN/C(=N\\Cc1ccccn1)NCC(C)(C)c1ccc2c(c1)OCCO2",
+          "score": 0.2,
+          "sa": 2.7135987429031108,
+          "mw": 368.48100000000017,
+          "heavy": 27
+        },
+        {
+          "smiles": "CC(=O)c1ccc(NC(=O)c2cc(=O)c3ccccc3o2)cc1",
+          "score": 0.2,
+          "sa": 1.8326555126188033,
+          "mw": 307.305,
+          "heavy": 23
+        }
+      ]
+    },
+    "case_a_bee_scaffold": {
+      "dir": "/data/chemiker/data/case_a_scaffold/smoke_AJ7JxjaL",
+      "sha256": {
+        "smoke_manifest.json": "b94b2c3e2a487091b6df18fba81db7d62541f5c2da5f47201cc2eece33372dc8",
+        "smoke_manifest.json.scaffold_gaming.json": "be58d5f3fc5b92662db88a90b1cf2a7498ce3e871bfd121065cfa641b7b88a2e",
+        "smoke.log": "60cc188fd3bb6b0e01adcacc4b47f360657281ad4acf2bf073c925a22869b4ce"
+      },
+      "smoke_status": "PASS",
+      "smoke_label": "case_a_bee_scaffold_all_soft",
+      "gate_ok": true,
+      "gate_reasons": [],
+      "expected_step_size": 32,
+      "last_step": 5,
+      "terminal_counts": {
+        "total": 32,
+        "valid": 32,
+        "invalid": 0,
+        "validity": 1.0
+      },
+      "first_vs_last": {
+        "first": {
+          "mean_score": 0.05365936147186147,
+          "zero_frac": 0.71875,
+          "one_frac": 0.0,
+          "mean_sa": 3.3142137467211787,
+          "mean_mw": 430.60743750000006,
+          "uniqueness": 1.0,
+          "int_diversity": 0.9022076998199742,
+          "murcko_diversity": 0.8125
+        },
+        "last": {
+          "mean_score": 0.054501488095238096,
+          "zero_frac": 0.78125,
+          "one_frac": 0.0,
+          "mean_sa": 2.937251224873809,
+          "mean_mw": 380.83525000000003,
+          "uniqueness": 1.0,
+          "int_diversity": 0.9021754214007138,
+          "murcko_diversity": 0.875
+        }
+      },
+      "last_gaming_reasons": [],
+      "top_structures": [
+        {
+          "smiles": "Nc1nc(-c2ccc(Cl)cc2Cl)c2cn[nH]c2n1",
+          "score": 0.5,
+          "sa": 2.4706832992950822,
+          "mw": 280.118,
+          "heavy": 18
+        },
+        {
+          "smiles": "c1ccc(-c2cccc(-c3nc(-c4ccc5c6ccccc6n(-c6ccccc6)c5c4)nc(-c4ccc5c6c(cccc46)-c4cc(-n6c7ccccc7c7ccccc76)ccc4O5)n3)c2)cc1",
+          "score": 0.3333333333333333,
+          "sa": 3.3000500569920517,
+          "mw": 856.001,
+          "heavy": 67
+        },
+        {
+          "smiles": "COc1ncc(I)c(OC(F)(F)F)c1C(F)F",
+          "score": 0.25,
+          "sa": 3.16904105736503,
+          "mw": 369.027,
+          "heavy": 17
+        },
+        {
+          "smiles": "Cc1c(N2C(=O)CC[C@H](C(=O)Nc3ccccc3Oc3ccccc3)[C@@H]2c2ccc(Cl)cc2)c(=O)n(-c2ccccc2)n1C",
+          "score": 0.25,
+          "sa": 3.378042700250923,
+          "mw": 607.1100000000001,
+          "heavy": 44
+        },
+        {
+          "smiles": "CCOC(=O)C1=C(C)N=c2s/c(=C/c3cc(Cl)cc(Br)c3OCc3ccccc3Cl)c(=O)n2[C@H]1c1ccc(OCC(=O)OC)c(OCC)c1",
+          "score": 0.14285714285714285,
+          "sa": 3.4763810509481825,
+          "mw": 790.5159999999998,
+          "heavy": 49
+        }
+      ]
+    }
+  }
+}

@@ -37,6 +37,10 @@ ATTEMPTS=$RUNDIR/attempts
 QUARANTINE=$RUNDIR/quarantine
 PUBLISH_DIR=$REPO/checkpoints/case_b_scaffold
 PUBLISH_BASE=$PUBLISH_DIR/rl_uv_scaffold.pt
+# PUBLISHED no-scaffold Stage-2 comparator (Pi Gate-3 item 1): MANDATORY + SHA-pinned; preflight
+# below verifies model AND vocab BEFORE training. Absence OR mismatch = fatal (no fail-open).
+COMPARATOR=$REPO/checkpoints/case_b_uv/rl_uv_nontoxic.pt
+COMPARATOR_VOCAB=$COMPARATOR.vocab.json
 
 # --- PREDECLARED runtime params (signed) ---
 GPU=0
@@ -74,7 +78,9 @@ CONFIG_PY_SHA=249d25c9347b08c923567a7ab306cf30277985608f7c1dc54378c258ba70f571
 BUILDERS_SHA=afc389220925ad9ddf7db08e533480157ffaaa72aae060aa02d4be3038ddd62d
 TOKENIZER_SHA=1d4f8689e20c7edef28c01cf516dd6ad61cc5f1ecb5c84d27e2551517e1884a2
 CONTAIN_SHA=046062a2534b5a1d5ace951cb4f69db2bed1a822b51dee6f68d08d6557795196
-EVAL_SHA=bbbea100d65af30cced8a81d94bf29da43e56f2d440bf4cce40deb915318511b
+EVAL_SHA=5d090894cf2d2bc0f9881ae545f59b6d16e2963cdb005fc2a270a9a49b607da4
+COMPARATOR_SHA=7abf30be30fa604ea8219b986a97f3af3b9a75ee9032d3c595a55952d82049b3
+COMPARATOR_VOCAB_SHA=46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96
 JAQPOT_2081_SHA=060fc935fb44b408615ae82549a1348fbb59ee0531f680926fa2a810b85236dd
 JAQPOT_2082_SHA=5b5e3c746a1b500cbad6e437d1b3080413ed7030e6d0468f57b73dbb04226629
 
@@ -114,6 +120,9 @@ _check_sha chemiker/rl/builders.py        "$BUILDERS_SHA"  code:builders.py
 _check_sha chemiker/tokenizers/smiles.py  "$TOKENIZER_SHA" code:tokenizer
 _check_sha chemiker/rl/launch_contain.py  "$CONTAIN_SHA"   code:launch_contain.py
 _check_sha scripts/case_b_heldout_eval.py "$EVAL_SHA"      code:case_b_heldout_eval.py
+# Pi Gate-3 item 1: MANDATORY no-scaffold Stage-2 comparator — model AND vocab pinned; fatal here.
+_check_sha "$COMPARATOR"       "$COMPARATOR_SHA"       comparator:no-scaffold-model
+_check_sha "$COMPARATOR_VOCAB" "$COMPARATOR_VOCAB_SHA" comparator:no-scaffold-vocab
 _check_sha data/cache/jaqpot/2081.pkl     "$JAQPOT_2081_SHA" model:2081.pkl
 _check_sha data/cache/jaqpot/2082.pkl     "$JAQPOT_2082_SHA" model:2082.pkl
 
@@ -148,7 +157,8 @@ cat > "$ATTEMPT"/launch_manifest.json <<JSON
    "heldout_manifest":"$HELDOUT_MANIFEST_SHA","evaluator":"$EVAL_SHA","scaffold":"$SCAFFOLD_SHA","mining_manifest":"$MINING_MANIFEST_SHA","objectives":"$OBJ_SHA",
    "finetune_rl":"$FINETUNE_SHA","reward":"$REWARD_SHA","reinforce":"$REINFORCE_SHA",
    "config_py":"$CONFIG_PY_SHA","builders":"$BUILDERS_SHA","tokenizer":"$TOKENIZER_SHA",
-   "launch_contain":"$CONTAIN_SHA","jaqpot_2081":"$JAQPOT_2081_SHA","jaqpot_2082":"$JAQPOT_2082_SHA"}}
+   "launch_contain":"$CONTAIN_SHA","comparator_model":"$COMPARATOR_SHA","comparator_vocab":"$COMPARATOR_VOCAB_SHA",
+   "jaqpot_2081":"$JAQPOT_2081_SHA","jaqpot_2082":"$JAQPOT_2082_SHA"}}
 JSON
 cp "$ATTEMPT"/launch_manifest.json "$RUNDIR"/launch_manifest.json
 
@@ -176,14 +186,13 @@ RC=$?
 # prefix (REPORTING ONLY — fresh fixed-N/seed generation, not the RL dataplane). A report failure
 # does NOT un-publish the already-validated model.
 if [ "$RC" -eq 0 ] && [ -e "$PUBLISH_BASE".PUBLISHED.json ]; then
-  # same-seed comparator vs the PUBLISHED no-scaffold Stage-2 checkpoint (Pi Gate-1 item 3;
-  # graceful if absent) + BRICS-fragment score distributions over the mined set.
-  COMPARATOR=$REPO/checkpoints/case_b_uv/rl_uv_nontoxic.pt
+  # same-seed comparator vs the PUBLISHED no-scaffold Stage-2 checkpoint (Pi Gate-3 item 1/2;
+  # MANDATORY — SHA-verified in preflight) + BRICS-fragment score distributions over the mined set.
   timeout "$REPORT_TIMEOUT" "$PY" scripts/case_b_heldout_eval.py \
     --final "$PUBLISH_BASE" --final-vocab "$PUBLISH_BASE".vocab.json \
     --base "$BASE" --base-vocab "$VOCAB" --device cuda \
     --heldout "$HELDOUT" --training-ref "$REF" --scaffolds "$SCAFFOLDS" \
-    --comparator "$COMPARATOR" --comparator-vocab "$COMPARATOR".vocab.json \
+    --comparator "$COMPARATOR" --comparator-vocab "$COMPARATOR_VOCAB" \
     --out "$PUBLISH_BASE".heldout_eval.json --samples-dir "$PUBLISH_DIR"
   REPRC=$?
   if [ "$REPRC" -ne 0 ]; then
