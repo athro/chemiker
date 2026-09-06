@@ -1,0 +1,71 @@
+# ── ABLATION CELL y10 (scaffold ON, SA baseline (0.2)) — factorial scaffold×SA (Pi Gate-1 21:59, BUILD-ONLY).
+# EXACTLY one knob vs objectives_case_a_bee_scaffold_soft.yaml: the `sa` objective weight 0.5 -> 0.2.
+# Nothing else changed; every active objective keeps abstain_on_fail:false; report-only unchanged.
+# Namespace/seed live in the cell launcher, NOT here.
+#
+# Case A — CONTACT-ROUTE / ApisTox-band-0 strict bee-safe DEMONSTRATION + BRICS SCAFFOLD steering.
+#
+# ⚠⚠ SAFETY-HOMING DEMONSTRATION ONLY — no bee-safety/efficacy claim (Phase-1c held). =
+# objectives_case_a_bee_soft.yaml + a soft BRICS scaffold objective (bee_scaffold) + a raised sa
+# weight. BRICS target fragments mined (FROZEN, deterministic) from the RAG TRAINING reference
+# contact_strict_train.smi (disjoint from the scaffold-held-out set) by
+# scripts/mine_brics_scaffolds.py, supplied via --scaffolds. ⚠ EXPLORATORY scaffold arm: the mined
+# set is low-support (23 frags, median count 2, only 9 occur >=3x; see brics_scaffold_mining_manifest.json
+# exploratory=True) — treat any Case-A scaffold result as exploratory, not validated. Anti-gaming BRICS engine (numbered
+# dummy labels kept), min_frag_atoms 4, overlap mode. The skin/carc/MW/ring/radical/qed/sa terms
+# are INCLUDED MODEL-SCORE OBJECTIVES FROM A STAGE-1 PRIOR, not demonstrated safety.
+
+constraints: []
+no_radicals: false
+invalid_reward: 0.0
+
+objectives:
+  # --- bee-safe homing (Stage-3 RAG signal; DEMONSTRATION) — weighted strong ---
+  - {name: bee, source: rag, goal: maximize, low: 0.0, high: 1.0,
+     rag_k: 10, rag_agg: mean, weight: 2.5, abstain_on_fail: false}
+
+  # --- BRICS scaffold steering (mined from contact_strict_train via --scaffolds) — moderate ---
+  - {name: bee_scaffold, source: scaffold, scaffold_type: brics, scaffold_mode: overlap,
+     min_frag_atoms: 4, goal: maximize, low: 0.0, high: 1.0, weight: 0.8, abstain_on_fail: false}
+
+  # --- included model-score non-toxicity objectives from a Stage-1 prior (soft AD scaling) ---
+  - {name: skin, source: jaqpot, model_id: "2082",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.8, ad: soft, ad_floor: 0.3,
+     abstain_on_fail: false}
+  - {name: carcinogenicity, source: jaqpot, model_id: "2081",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.8, ad: soft, ad_floor: 0.3,
+     abstain_on_fail: false}
+
+  # --- former HARD constraints, now SOFT; windows from the bee precedent ---
+  - {name: molecular_weight, source: rdkit, goal: band, low: 50.0, high: 600.0,
+     edge_width: 30.0, weight: 0.5, abstain_on_fail: false}
+  - {name: num_rings, source: rdkit, goal: sigmoid, direction: decreasing,
+     midpoint: 8.0, width: 1.0, weight: 0.3, abstain_on_fail: false}
+  - {name: NumRadicalElectrons, source: rdkit, goal: sigmoid, direction: decreasing,
+     midpoint: 0.5, width: 0.25, weight: 0.3, abstain_on_fail: false}
+
+  # --- shaping: drug-likeness + synthesizability (sa weight 0.2 for this ablation cell) ---
+  - {name: qed, source: rdkit, goal: maximize, low: 0.0, high: 1.0, weight: 0.2,
+     abstain_on_fail: false}
+  - {name: sa,  source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.2,
+     abstain_on_fail: false}
+
+optimization:
+  algorithm: reinvent
+  sigma: 80
+  steps: 150
+  batch_size: 32
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+  save_every: 50
+
+rag_fingerprint:
+  method: morgan
+  radius: 2
+  n_bits: 2048
+  use_features: false
+  use_chirality: false
+  metric: tanimoto

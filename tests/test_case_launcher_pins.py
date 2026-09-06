@@ -67,6 +67,34 @@ SCRIPTS = {
         'REF_SHA': 'data/RAG/apistox/contact_strict_train.smi',
     },
 }
+# ---- scaffold×SA factorial ablation cell launchers (Pi Gate-1 21:59) — derived from the reviewed
+# scaffold launchers; every cell (S-on AND S-off) pins the frozen panel (evaluator scores on it).
+_B_SCAFF = {**_CODE, 'EVAL_SHA': 'scripts/case_b_heldout_eval.py',
+            'HELDOUT_SHA': 'data/RAG/UV_filters/stda_pilot_frozen_v1.smi',
+            'HELDOUT_MANIFEST_SHA': 'config/case_b_heldout_eval_manifest.json',
+            'SCAFFOLD_SHA': 'data/RAG/uv/uv_brics_scaffolds.smi',
+            'MINING_MANIFEST_SHA': 'config/brics_scaffold_mining_manifest.json'}
+_A_SCAFF = {**_CODE, 'EVAL_SHA': 'scripts/case_b_heldout_eval.py',
+            'REF_SHA': 'data/RAG/apistox/contact_strict_train.smi',
+            'CSV_SHA': 'data/RAG/apistox/apistox.csv',
+            'PROV_SHA': 'data/RAG/apistox/case_a_split_provenance.json',
+            'HELDOUT_SHA': 'data/RAG/apistox/contact_strict_heldout.smi',
+            'MODERATE_SHA': 'data/RAG/apistox/contact_contrast_bands.smi',
+            'ORAL_SHA': 'data/RAG/apistox/oral_strict.smi',
+            'SCAFFOLD_SHA': 'data/RAG/apistox/contact_strict_brics_scaffolds.smi',
+            'MINING_MANIFEST_SHA': 'config/brics_scaffold_mining_manifest.json'}
+for _lnch, _tmpl, _obj in [
+    ('launch_case_b_uv_scaffoldonly.sh', _B_SCAFF, 'config/objectives_case_b_uv_scaffoldonly_soft.yaml'),
+    ('launch_case_b_uv_saonly.sh', _B_SCAFF, 'config/objectives_case_b_uv_saonly_soft.yaml'),
+    ('launch_case_a_bee_scaffoldonly.sh', _A_SCAFF, 'config/objectives_case_a_bee_scaffoldonly_soft.yaml'),
+    ('launch_case_a_bee_saonly.sh', _A_SCAFF, 'config/objectives_case_a_bee_saonly_soft.yaml'),
+    ('launch_case_b_uv_seed2_y00.sh', _B_SCAFF, 'config/objectives_case_b_uv_soft.yaml'),
+    ('launch_case_b_uv_seed2_y10.sh', _B_SCAFF, 'config/objectives_case_b_uv_scaffoldonly_soft.yaml'),
+    ('launch_case_b_uv_seed2_y01.sh', _B_SCAFF, 'config/objectives_case_b_uv_saonly_soft.yaml'),
+    ('launch_case_b_uv_seed2_y11.sh', _B_SCAFF, 'config/objectives_case_b_uv_scaffold_soft.yaml'),
+]:
+    SCRIPTS['scripts/' + _lnch] = {**_tmpl, 'OBJ_SHA': _obj}
+
 _DATA_PREFIXES = ('data/',)                      # checked only if present locally
 
 

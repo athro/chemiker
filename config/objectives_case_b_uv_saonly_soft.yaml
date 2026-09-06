@@ -1,0 +1,92 @@
+# ── ABLATION CELL y01 (scaffold OFF, SA raised (0.5)) — factorial scaffold×SA (Pi Gate-1 21:59, BUILD-ONLY).
+# EXACTLY one knob vs objectives_case_b_uv_soft.yaml: the `sa` objective weight 0.2 -> 0.5.
+# Nothing else changed; every active objective keeps abstain_on_fail:false; report-only unchanged.
+# Namespace/seed live in the cell launcher, NOT here.
+#
+# Case B (sunscreen UV filters) — Stage-3 RAG homing, PHASE-1a ALL-SOFT restatement.
+#
+# Migrated from experiements_local/uv_example/config/objectives_uv_nontoxic.yaml
+# (SHA-256 237f594e051c4dd4b7740bd17b3e16c3b9980a3bb786408513b010a83c3d97c0), the
+# authoritative old five-objective config Pi inspected on titan. Same INTENT and same
+# objective WEIGHTS, but the hard MW/ring/radical gates are re-expressed as SOFT
+# desirability objectives per blueprint v0.3 §5.1b/§5.1c. The only hard failure left is
+# an invalid/unrepresentable SMILES (invalid_reward). Requires the Phase-1a reward engine
+# (sigmoid/band goals + report_only + oracle abstention).
+#
+# CHANGES vs the source (hard -> soft), following the objectives_pubchem_safe_stage2_soft.yaml
+# migration convention already in the tree:
+#   * hard constraints MW 200-750, num_rings<=10  ->  soft band / decreasing sigmoid
+#   * no_radicals: true  ->  soft decreasing sigmoid on NumRadicalElectrons
+#   * NO `elements_allowed` (source had none), NO hard `constraints:` for property criteria
+#   * every ACTIVE objective sets `abstain_on_fail: false` EXPLICITLY (wispa-Pi 2026-09-05 R5:
+#     opt-in renormalisation re-opens the anti-gaming hole; fail closed on the fixed denominator)
+#   * report-only diagnostic `largest_conjugated_system` (NOT a reward term); the loop-side
+#     lambda_c proxy stays OUT — that lives only in the terminal sTDA ranker
+#
+# Reference set for the `uv` RAG term (source=rag): uv_high.smi (1765 UV-band absorbers,
+# 290-400 nm & oscillator strength >= 0.3), SHA-256
+# e813670b1e1ffe1228e926700f887d150c5def614043a4e4a660ecb22e3be591 — supplied via
+# --reference (the launcher SHA-pins it). ECFP4 + Tanimoto (rag_fingerprint below).
+
+constraints: []            # §5.1b: NO hard property/endpoint gates — all criteria are soft below
+no_radicals: false         # radical count handled as a soft objective (NumRadicalElectrons)
+invalid_reward: 0.0
+
+objectives:
+  # --- UV-filter homing (the Stage-3 signal) — weighted strong ---
+  - {name: uv, source: rag, goal: maximize, low: 0.0, high: 1.0,
+     rag_k: 10, rag_agg: mean, weight: 2.5, abstain_on_fail: false}
+
+  # --- inherited non-toxicity (soft applicability-domain scaling), keep it alive ---
+  - {name: skin, source: jaqpot, model_id: "2082",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.8, ad: soft, ad_floor: 0.3,
+     abstain_on_fail: false}
+  - {name: carcinogenicity, source: jaqpot, model_id: "2081",
+     output_key: "jaqpotMetadata.probabilities.1",
+     goal: minimize, low: 0.0, high: 1.0, weight: 0.8, ad: soft, ad_floor: 0.3,
+     abstain_on_fail: false}
+
+  # --- former HARD constraints, now SOFT (§5.1b); windows unchanged from the source ---
+  # molecular weight: desirable band 200-750 Da, soft 30-Da edges (was a hard 200/750 cliff).
+  - {name: molecular_weight, source: rdkit, goal: band, low: 200.0, high: 750.0,
+     edge_width: 30.0, weight: 0.5, abstain_on_fail: false}
+  # ring count: soft decreasing sigmoid centred at 10 rings (was hard num_rings<=10).
+  - {name: num_rings, source: rdkit, goal: sigmoid, direction: decreasing,
+     midpoint: 10.0, width: 1.0, weight: 0.3, abstain_on_fail: false}
+  # radicals: undesirable; soft decreasing sigmoid on the radical-electron count (was no_radicals).
+  - {name: NumRadicalElectrons, source: rdkit, goal: sigmoid, direction: decreasing,
+     midpoint: 0.5, width: 0.25, weight: 0.3, abstain_on_fail: false}
+
+  # --- shaping: drug-likeness + synthesizability (sa weight 0.5 for this cell) ---
+  - {name: qed, source: rdkit, goal: maximize, low: 0.0, high: 1.0, weight: 0.2,
+     abstain_on_fail: false}
+  - {name: sa,  source: rdkit, goal: minimize, low: 1.0, high: 6.0, weight: 0.5,
+     abstain_on_fail: false}
+
+  # --- REPORT-ONLY diagnostic (NOT a reward term): chromophore extent, the descriptor that
+  #     tracks lambda_max. Emitted as des_/raw_largest_conjugated_system by evaluate(), excluded
+  #     from the reward numerator AND denominator (§5.1d). Its goal shape is only for the
+  #     diagnostic desirability; it never steers generation. ---
+  - {name: largest_conjugated_system, source: rdkit, goal: sigmoid, direction: increasing,
+     midpoint: 6.0, width: 1.0, weight: 1.0, report_only: true, abstain_on_fail: false}
+
+optimization:
+  algorithm: reinvent
+  sigma: 80
+  steps: 150
+  batch_size: 32           # 64 OOMs a 24GB 3090 (99M + seq192 + REINFORCE); 32 fits (verified titan)
+  learning_rate: 0.0001
+  temperature: 1.0
+  log_every: 10
+  save_every: 50
+
+# Fingerprint for the source=rag similarity above: ECFP4 + Tanimoto (matches the source config).
+# Changing this changes the similarity landscape — rebuild the reference store if you touch it.
+rag_fingerprint:
+  method: morgan
+  radius: 2
+  n_bits: 2048
+  use_features: false
+  use_chirality: false
+  metric: tanimoto
