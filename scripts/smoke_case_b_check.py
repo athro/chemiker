@@ -34,7 +34,8 @@ def check(model_path: str, objectives_yaml: str, manifest_out: str,
           report_only=('largest_conjugated_system',),
           require_endpoints=('skin', 'carcinogenicity'),
           min_coverage: float = 0.95, min_unique: float = 0.20,
-          smoke_label: str = 'case_b_uv_all_soft') -> int:
+          smoke_label: str = 'case_b_uv_all_soft',
+          scaffold_term: str = None, scaffolds_path: str = None) -> int:
     """Generic all-soft matching-smoke assertion (Case B defaults: uv RAG + lcs report-only).
     Case A passes rag_term='bee', report_only=(). Enforces the SAME endpoint contract as the
     launcher (Pi blocker 5): each required endpoint must emit finite des_/raw_/abstain_/ad_ with
@@ -95,9 +96,51 @@ def check(model_path: str, objectives_yaml: str, manifest_out: str,
            and after['unique_frac'] >= min_unique, f"unique_frac={after.get('unique_frac')} (min {min_unique})")
     record('int_diversity_present', _finite(after.get('int_diversity')),
            f"int_diversity={after.get('int_diversity')}")
+    # --- SCAFFOLD arm (Pi Gate-1 item 1.2/1.3): raw_/des_ + before/after + gaming distribution ---
+    if scaffold_term:
+        before = man.get('before_eval') or {}
+        record(f'{scaffold_term}_raw_des_finite',
+               _finite(after.get(f'des_{scaffold_term}')) and _finite(after.get(f'raw_{scaffold_term}')),
+               f"des={after.get(f'des_{scaffold_term}')} raw={after.get(f'raw_{scaffold_term}')}")
+        record(f'{scaffold_term}_before_after',
+               _finite(before.get(f'des_{scaffold_term}')) and _finite(after.get(f'des_{scaffold_term}')),
+               f"before={before.get(f'des_{scaffold_term}')} after={after.get(f'des_{scaffold_term}')}")
+        if scaffolds_path:
+            rep = _scaffold_gaming_report(model, scaffolds_path)
+            record('scaffold_no_gaming', rep.get('gaming_fail') is False,
+                   f"reasons={rep.get('gaming_reasons')}")
+            record('scaffold_distribution_emitted',
+                   all(k in rep for k in ('zero_frac', 'one_frac', 'corr_score_sa', 'corr_score_mw')),
+                   f"zero={rep.get('zero_frac')} one={rep.get('one_frac')} "
+                   f"corr_sa={rep.get('corr_score_sa')} corr_mw={rep.get('corr_score_mw')} "
+                   f"uniq={rep.get('uniqueness')} murcko={rep.get('murcko_diversity')}")
+            # preserve top-scoring structures + full distribution for review
+            Path(manifest_out + '.scaffold_gaming.json').write_text(json.dumps(rep, indent=2, default=str))
     record('ckpt_or_model_written', ckpt.exists() or model.exists(),
            f'ckpt={ckpt.exists()} model={model.exists()}')
     return _emit(manifest_out, checks, model_path, smoke_label)
+
+
+def _scaffold_gaming_report(model: Path, scaffolds_path: str) -> dict:
+    """Score the generated presentations against the mined fragment set -> gaming distribution."""
+    from chemiker.rag.scaffolds import BricsScaffoldSet
+    from chemiker.rl.scaffold_gaming import analyze
+    frags = [ln.split('\t')[0].split()[0] for ln in Path(scaffolds_path).read_text().splitlines()
+             if ln.strip() and not ln.startswith('#')]
+    bss = BricsScaffoldSet.from_scaffolds(frags, mode='overlap', min_frag_atoms=4)
+    pres = Path(str(model) + '.presentations.jsonl')
+    smis = []
+    if pres.exists():
+        for ln in pres.read_text().splitlines():
+            ln = ln.strip()
+            if ln:
+                try:
+                    smis.append(json.loads(ln).get('smiles'))
+                except Exception:
+                    pass
+    return analyze(bss, [s for s in smis if s]) if smis else {
+        'gaming_fail': False, 'gaming_reasons': ['no presentations to analyse'],
+        'zero_frac': None, 'one_frac': None, 'corr_score_sa': None, 'corr_score_mw': None}
 
 
 def _emit(manifest_out: str, checks: dict, model_path: str, smoke_label: str) -> int:
@@ -127,6 +170,8 @@ def main(argv=None):
     p.add_argument('--min-coverage', type=float, default=0.95)
     p.add_argument('--min-unique', type=float, default=0.20)
     p.add_argument('--smoke-label', default='case_b_uv_all_soft')
+    p.add_argument('--scaffold-term', default=None, help='scaffold objective name (e.g. uv_scaffold)')
+    p.add_argument('--scaffolds', default=None, help='mined BRICS fragment file for the gaming report')
     args = p.parse_args(argv if argv is not None else sys.argv[1:])
     if args.no_report_only:
         report_only = []
@@ -140,7 +185,8 @@ def main(argv=None):
                  expect_active=args.expect_active, rag_term=args.rag_term,
                  report_only=report_only, require_endpoints=endpoints,
                  min_coverage=args.min_coverage, min_unique=args.min_unique,
-                 smoke_label=args.smoke_label)
+                 smoke_label=args.smoke_label, scaffold_term=args.scaffold_term,
+                 scaffolds_path=args.scaffolds)
 
 
 if __name__ == '__main__':

@@ -22,7 +22,7 @@ SEED=20260905
 SMOKE_WALL=1800
 OBJ_SHA=c75e5b61cad48946163fbf0ec4ead8d51a337531480a276777d1b9ffb09a39a6
 REF_SHA=e813670b1e1ffe1228e926700f887d150c5def614043a4e4a660ecb22e3be591
-SCAFFOLD_SHA=8f2d4dd9e6b378d8554ba9d7beb44a49bf50b71b30b0f21f8d9475031742f8f7
+SCAFFOLD_SHA=3119ac5027f34972c89c98d6b0d815fc8a24d18ae7c25b39cae81f66c75a3189
 
 cd "$REPO"
 git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null 2>&1 || { echo "REFUSE: tag '$TAG' not found (overseer creates it after Pi smoke-authorization)." >&2; exit 1; }
@@ -47,5 +47,6 @@ timeout "$SMOKE_WALL" env CUDA_VISIBLE_DEVICES="$GPU" "$PY" scripts/finetune_rl.
 "$PY" scripts/smoke_case_b_check.py "$OUT" "$OBJ" "$MANIFEST" \
   --min-validity 0.90 --rag-term uv --report-only largest_conjugated_system --expect-active 9 \
   --smoke-label case_b_uv_scaffold_all_soft \
+  --scaffold-term uv_scaffold --scaffolds "$SCAFFOLDS" \
   --require-endpoint skin --require-endpoint carcinogenicity --min-coverage 0.95 --min-unique 0.20
 echo "smoke manifest -> $MANIFEST" >&2

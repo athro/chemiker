@@ -4,7 +4,9 @@
 # objectives_case_a_bee_soft.yaml + a soft BRICS scaffold objective (bee_scaffold) + a raised sa
 # weight. BRICS target fragments mined (FROZEN, deterministic) from the RAG TRAINING reference
 # contact_strict_train.smi (disjoint from the scaffold-held-out set) by
-# scripts/mine_brics_scaffolds.py, supplied via --scaffolds. Anti-gaming BRICS engine (numbered
+# scripts/mine_brics_scaffolds.py, supplied via --scaffolds. ⚠ EXPLORATORY scaffold arm: the mined
+# set is low-support (23 frags, median count 2, only 9 occur >=3x; see brics_scaffold_mining_manifest.json
+# exploratory=True) — treat any Case-A scaffold result as exploratory, not validated. Anti-gaming BRICS engine (numbered
 # dummy labels kept), min_frag_atoms 4, overlap mode. The skin/carc/MW/ring/radical/qed/sa terms
 # are INCLUDED MODEL-SCORE OBJECTIVES FROM A STAGE-1 PRIOR, not demonstrated safety.
 

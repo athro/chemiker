@@ -19,9 +19,9 @@ SCAFFOLDS=/data/chemiker/data/RAG/apistox/contact_strict_brics_scaffolds.smi
 GPU=2
 SEED=20260905
 SMOKE_WALL=1800
-OBJ_SHA=e076ac35bbd9ef2d1269dc24e0e485f670a8460396300d7e7173d4a20918c446
+OBJ_SHA=de5c0d3200ffeda293ab566bfae2a8254ea18106393aa6004a8c25f8be3e8d6e
 REF_SHA=c46d81f849312163b85263824c681bd9efb48cee955868b9df97d7beacb37712
-SCAFFOLD_SHA=d880f540650509f18a9d072295a891483167ab73ffdd5f7dcdd1dc7c39199546
+SCAFFOLD_SHA=ce57204453f51107cd52fde7f8754a7a1deb7ed14a6db3c534a4b0c9b9ed5d1b
 
 cd "$REPO"
 git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null 2>&1 || { echo "REFUSE: tag '$TAG' not found (overseer creates it after Pi smoke-authorization)." >&2; exit 1; }
@@ -46,5 +46,6 @@ timeout "$SMOKE_WALL" env CUDA_VISIBLE_DEVICES="$GPU" "$PY" scripts/finetune_rl.
 "$PY" scripts/smoke_case_b_check.py "$OUT" "$OBJ" "$MANIFEST" \
   --min-validity 0.90 --rag-term bee --no-report-only --expect-active 9 \
   --smoke-label case_a_bee_scaffold_all_soft \
+  --scaffold-term bee_scaffold --scaffolds "$SCAFFOLDS" \
   --require-endpoint skin --require-endpoint carcinogenicity --min-coverage 0.95 --min-unique 0.20
 echo "smoke manifest -> $MANIFEST" >&2

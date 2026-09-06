@@ -46,6 +46,7 @@ SCRIPTS = {
         'HELDOUT_SHA': 'data/RAG/UV_filters/stda_pilot_frozen_v1.smi',
         'HELDOUT_MANIFEST_SHA': 'config/case_b_heldout_eval_manifest.json',
         'SCAFFOLD_SHA': 'data/RAG/uv/uv_brics_scaffolds.smi',
+        'MINING_MANIFEST_SHA': 'config/brics_scaffold_mining_manifest.json',
     },
     'scripts/launch_case_a_bee_scaffold.sh': {
         **_CODE,
@@ -58,6 +59,7 @@ SCRIPTS = {
         'MODERATE_SHA': 'data/RAG/apistox/contact_contrast_bands.smi',
         'ORAL_SHA': 'data/RAG/apistox/oral_strict.smi',
         'SCAFFOLD_SHA': 'data/RAG/apistox/contact_strict_brics_scaffolds.smi',
+        'MINING_MANIFEST_SHA': 'config/brics_scaffold_mining_manifest.json',
     },
     'scripts/smoke_case_b_uv.sh': {'OBJ_SHA': 'config/objectives_case_b_uv_soft.yaml'},
     'scripts/smoke_case_a_bee.sh': {

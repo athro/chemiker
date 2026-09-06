@@ -31,6 +31,7 @@ REF=/data/chemiker/data/RAG/uv/uv_high.smi                 # authorized 1765-row
 HELDOUT=data/RAG/UV_filters/stda_pilot_frozen_v1.smi       # disjoint frozen held-out eval set
 HELDOUT_MANIFEST=config/case_b_heldout_eval_manifest.json
 SCAFFOLDS=/data/chemiker/data/RAG/uv/uv_brics_scaffolds.smi   # FROZEN BRICS target T mined from uv_high
+MINING_MANIFEST=config/brics_scaffold_mining_manifest.json    # counts/SHA/params/stability (committed)
 RUNDIR=/data/chemiker/data/case_b_scaffold
 ATTEMPTS=$RUNDIR/attempts
 QUARANTINE=$RUNDIR/quarantine
@@ -64,7 +65,8 @@ REF_SHA=e813670b1e1ffe1228e926700f887d150c5def614043a4e4a660ecb22e3be591
 HELDOUT_SHA=e5a61900aeb7a6905cc1b9c2fa03d05c2480353666d5bb5b903807889c9e93dd
 HELDOUT_MANIFEST_SHA=4109f834d17c83d0540e59f3e708fc566da27fed632a64ab4117d911a8f74992
 OBJ_SHA=c75e5b61cad48946163fbf0ec4ead8d51a337531480a276777d1b9ffb09a39a6
-SCAFFOLD_SHA=8f2d4dd9e6b378d8554ba9d7beb44a49bf50b71b30b0f21f8d9475031742f8f7
+SCAFFOLD_SHA=3119ac5027f34972c89c98d6b0d815fc8a24d18ae7c25b39cae81f66c75a3189
+MINING_MANIFEST_SHA=7dc0546445cb540a7f93a7f020d6a770cfc8443a5b3737c37a12d592cdd7b160
 FINETUNE_SHA=ba5a7ef73bcf1b81ef92d2e47f3ff140dba6f3339f1562dc2e8e6852e1e9f652
 REWARD_SHA=23cf06aa17763d90d46ded6289576d51bc964d8622222359ce3d1109bd33c887
 REINFORCE_SHA=02b386ebf718d64d042c33aae48a06e4b22c27c17f152dbe01032d8cd18f8f19
@@ -72,7 +74,7 @@ CONFIG_PY_SHA=249d25c9347b08c923567a7ab306cf30277985608f7c1dc54378c258ba70f571
 BUILDERS_SHA=afc389220925ad9ddf7db08e533480157ffaaa72aae060aa02d4be3038ddd62d
 TOKENIZER_SHA=1d4f8689e20c7edef28c01cf516dd6ad61cc5f1ecb5c84d27e2551517e1884a2
 CONTAIN_SHA=046062a2534b5a1d5ace951cb4f69db2bed1a822b51dee6f68d08d6557795196
-EVAL_SHA=e1aec92a248d39ff7aa9a08d9f9c73f53461dd7037e24595bb8b6cc02917efb6
+EVAL_SHA=bbbea100d65af30cced8a81d94bf29da43e56f2d440bf4cce40deb915318511b
 JAQPOT_2081_SHA=060fc935fb44b408615ae82549a1348fbb59ee0531f680926fa2a810b85236dd
 JAQPOT_2082_SHA=5b5e3c746a1b500cbad6e437d1b3080413ed7030e6d0468f57b73dbb04226629
 
@@ -103,6 +105,7 @@ _check_sha "$HELDOUT" "$HELDOUT_SHA" uv-heldout-eval-set
 _check_sha "$HELDOUT_MANIFEST" "$HELDOUT_MANIFEST_SHA" heldout-eval-manifest
 _check_sha "$OBJ"   "$OBJ_SHA"   objectives-config
 _check_sha "$SCAFFOLDS" "$SCAFFOLD_SHA" brics-scaffold-fragments
+_check_sha "$MINING_MANIFEST" "$MINING_MANIFEST_SHA" scaffold-mining-manifest
 _check_sha scripts/finetune_rl.py         "$FINETUNE_SHA"  code:finetune_rl.py
 _check_sha chemiker/rl/reward.py          "$REWARD_SHA"    code:reward.py
 _check_sha chemiker/rl/reinforce.py       "$REINFORCE_SHA" code:reinforce.py
@@ -142,7 +145,7 @@ cat > "$ATTEMPT"/launch_manifest.json <<JSON
  "checkpoint_every":$CKPT_EVERY,"max_wall":$MAX_WALL,"contain_timeout":$CONTAIN_TIMEOUT,
  "stop_criteria":{"min_validity":$MIN_VALIDITY,"min_unique":$MIN_UNIQUE,"min_coverage":$MIN_COVERAGE},
  "sha256":{"base":"$BASE_SHA","vocab":"$VOCAB_SHA","uv_reference":"$REF_SHA","heldout":"$HELDOUT_SHA",
-   "heldout_manifest":"$HELDOUT_MANIFEST_SHA","evaluator":"$EVAL_SHA","scaffold":"$SCAFFOLD_SHA","objectives":"$OBJ_SHA",
+   "heldout_manifest":"$HELDOUT_MANIFEST_SHA","evaluator":"$EVAL_SHA","scaffold":"$SCAFFOLD_SHA","mining_manifest":"$MINING_MANIFEST_SHA","objectives":"$OBJ_SHA",
    "finetune_rl":"$FINETUNE_SHA","reward":"$REWARD_SHA","reinforce":"$REINFORCE_SHA",
    "config_py":"$CONFIG_PY_SHA","builders":"$BUILDERS_SHA","tokenizer":"$TOKENIZER_SHA",
    "launch_contain":"$CONTAIN_SHA","jaqpot_2081":"$JAQPOT_2081_SHA","jaqpot_2082":"$JAQPOT_2082_SHA"}}
@@ -173,10 +176,14 @@ RC=$?
 # prefix (REPORTING ONLY — fresh fixed-N/seed generation, not the RL dataplane). A report failure
 # does NOT un-publish the already-validated model.
 if [ "$RC" -eq 0 ] && [ -e "$PUBLISH_BASE".PUBLISHED.json ]; then
+  # same-seed comparator vs the PUBLISHED no-scaffold Stage-2 checkpoint (Pi Gate-1 item 3;
+  # graceful if absent) + BRICS-fragment score distributions over the mined set.
+  COMPARATOR=$REPO/checkpoints/case_b_uv/rl_uv_nontoxic.pt
   timeout "$REPORT_TIMEOUT" "$PY" scripts/case_b_heldout_eval.py \
     --final "$PUBLISH_BASE" --final-vocab "$PUBLISH_BASE".vocab.json \
     --base "$BASE" --base-vocab "$VOCAB" --device cuda \
-    --heldout "$HELDOUT" --training-ref "$REF" \
+    --heldout "$HELDOUT" --training-ref "$REF" --scaffolds "$SCAFFOLDS" \
+    --comparator "$COMPARATOR" --comparator-vocab "$COMPARATOR".vocab.json \
     --out "$PUBLISH_BASE".heldout_eval.json --samples-dir "$PUBLISH_DIR"
   REPRC=$?
   if [ "$REPRC" -ne 0 ]; then

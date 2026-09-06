@@ -27,6 +27,7 @@ HELDOUT=/data/chemiker/data/RAG/apistox/contact_strict_heldout.smi   # scaffold-
 CONTRAST_MODERATE=/data/chemiker/data/RAG/apistox/contact_contrast_bands.smi  # contrast-only
 CONTRAST_ORAL=/data/chemiker/data/RAG/apistox/oral_strict.smi                 # contrast-only
 SCAFFOLDS=/data/chemiker/data/RAG/apistox/contact_strict_brics_scaffolds.smi  # FROZEN BRICS target T
+MINING_MANIFEST=config/brics_scaffold_mining_manifest.json    # counts/SHA/params/stability (committed)
 RUNDIR=/data/chemiker/data/case_a_scaffold
 ATTEMPTS=$RUNDIR/attempts
 QUARANTINE=$RUNDIR/quarantine
@@ -56,8 +57,9 @@ VOCAB_SHA=46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96
 REF_SHA=c46d81f849312163b85263824c681bd9efb48cee955868b9df97d7beacb37712
 CSV_SHA=de4b160a23601a44ac5ec5b23aae95973acba060135630a6df8f73d128baea9e
 PROV_SHA=3e3dd50cfbb59d44c56da5b652abaa982b3ba6550439f27ed8487dfff72be51d
-OBJ_SHA=e076ac35bbd9ef2d1269dc24e0e485f670a8460396300d7e7173d4a20918c446
-SCAFFOLD_SHA=d880f540650509f18a9d072295a891483167ab73ffdd5f7dcdd1dc7c39199546
+OBJ_SHA=de5c0d3200ffeda293ab566bfae2a8254ea18106393aa6004a8c25f8be3e8d6e
+SCAFFOLD_SHA=ce57204453f51107cd52fde7f8754a7a1deb7ed14a6db3c534a4b0c9b9ed5d1b
+MINING_MANIFEST_SHA=7dc0546445cb540a7f93a7f020d6a770cfc8443a5b3737c37a12d592cdd7b160
 FINETUNE_SHA=ba5a7ef73bcf1b81ef92d2e47f3ff140dba6f3339f1562dc2e8e6852e1e9f652
 REWARD_SHA=23cf06aa17763d90d46ded6289576d51bc964d8622222359ce3d1109bd33c887
 REINFORCE_SHA=02b386ebf718d64d042c33aae48a06e4b22c27c17f152dbe01032d8cd18f8f19
@@ -65,7 +67,7 @@ CONFIG_PY_SHA=249d25c9347b08c923567a7ab306cf30277985608f7c1dc54378c258ba70f571
 BUILDERS_SHA=afc389220925ad9ddf7db08e533480157ffaaa72aae060aa02d4be3038ddd62d
 TOKENIZER_SHA=1d4f8689e20c7edef28c01cf516dd6ad61cc5f1ecb5c84d27e2551517e1884a2
 CONTAIN_SHA=046062a2534b5a1d5ace951cb4f69db2bed1a822b51dee6f68d08d6557795196
-EVAL_SHA=e1aec92a248d39ff7aa9a08d9f9c73f53461dd7037e24595bb8b6cc02917efb6
+EVAL_SHA=bbbea100d65af30cced8a81d94bf29da43e56f2d440bf4cce40deb915318511b
 HELDOUT_SHA=2c9fa7c94522ffa11bd1059ab5c24d58ce576a7584f2d14e5f28234bb023d6cd
 MODERATE_SHA=7e6418d59d27afe723b39415c237e8eec5987c633c01684941af4f642b2ccadc
 ORAL_SHA=2970c57348196e1f1c8883b33379f172175a62977cbe52e77e89f94c6c553f69
@@ -97,6 +99,7 @@ _check_sha "$SOURCE_CSV" "$CSV_SHA" case-a-source-csv
 _check_sha "$SPLIT_PROV" "$PROV_SHA" case-a-split-provenance
 _check_sha "$OBJ"   "$OBJ_SHA"   objectives-config
 _check_sha "$SCAFFOLDS" "$SCAFFOLD_SHA" brics-scaffold-fragments
+_check_sha "$MINING_MANIFEST" "$MINING_MANIFEST_SHA" scaffold-mining-manifest
 _check_sha scripts/finetune_rl.py         "$FINETUNE_SHA"  code:finetune_rl.py
 _check_sha chemiker/rl/reward.py          "$REWARD_SHA"    code:reward.py
 _check_sha chemiker/rl/reinforce.py       "$REINFORCE_SHA" code:reinforce.py
@@ -138,7 +141,7 @@ cat > "$ATTEMPT"/launch_manifest.json <<JSON
  "stop_criteria":{"min_validity":$MIN_VALIDITY,"min_unique":$MIN_UNIQUE,"min_coverage":$MIN_COVERAGE},
  "sha256":{"base":"$BASE_SHA","vocab":"$VOCAB_SHA","bee_reference":"$REF_SHA","source_csv":"$CSV_SHA",
    "split_provenance":"$PROV_SHA","evaluator":"$EVAL_SHA","heldout":"$HELDOUT_SHA",
-   "contrast_moderate":"$MODERATE_SHA","contrast_oral":"$ORAL_SHA","scaffold":"$SCAFFOLD_SHA","objectives":"$OBJ_SHA",
+   "contrast_moderate":"$MODERATE_SHA","contrast_oral":"$ORAL_SHA","scaffold":"$SCAFFOLD_SHA","mining_manifest":"$MINING_MANIFEST_SHA","objectives":"$OBJ_SHA",
    "finetune_rl":"$FINETUNE_SHA","reward":"$REWARD_SHA","reinforce":"$REINFORCE_SHA",
    "config_py":"$CONFIG_PY_SHA","builders":"$BUILDERS_SHA","tokenizer":"$TOKENIZER_SHA",
    "launch_contain":"$CONTAIN_SHA","jaqpot_2081":"$JAQPOT_2081_SHA","jaqpot_2082":"$JAQPOT_2082_SHA"}}
@@ -167,10 +170,14 @@ RC=$?
 # Case-A held-out FINAL-vs-BASE report vs the scaffold-held-out strict-contact set; moderate + oral
 # cohorts are CONTRAST-ONLY (not efficacy/safety evidence). REPORTING ONLY; a failure does not un-publish.
 if [ "$RC" -eq 0 ] && [ -e "$PUBLISH_BASE".PUBLISHED.json ]; then
+  # same-seed comparator vs the PUBLISHED no-scaffold Case-A checkpoint (Pi Gate-1 item 3; graceful
+  # if absent) + BRICS-fragment score distributions.
+  COMPARATOR=$REPO/checkpoints/case_a_bee/rl_bee_safe_demo.pt
   timeout "$REPORT_TIMEOUT" "$PY" scripts/case_b_heldout_eval.py \
     --final "$PUBLISH_BASE" --final-vocab "$PUBLISH_BASE".vocab.json \
     --base "$BASE" --base-vocab "$VOCAB" --device cuda \
-    --heldout "$HELDOUT" --training-ref "$REF" \
+    --heldout "$HELDOUT" --training-ref "$REF" --scaffolds "$SCAFFOLDS" \
+    --comparator "$COMPARATOR" --comparator-vocab "$COMPARATOR".vocab.json \
     --contrast "moderate=$CONTRAST_MODERATE" --contrast "oral=$CONTRAST_ORAL" \
     --out "$PUBLISH_BASE".heldout_eval.json --samples-dir "$PUBLISH_DIR"
   REPRC=$?
