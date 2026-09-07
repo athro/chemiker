@@ -26,13 +26,25 @@ RESCORE = CKPTS / 'factorial_rescore'
 UV_PANEL = '/data/chemiker/data/RAG/uv/uv_brics_scaffolds.smi'
 A_PANEL = '/data/chemiker/data/RAG/apistox/contact_strict_brics_scaffolds.smi'
 
-# authorized training commits (anchor whitelist — a cell whose COMPLETE.git_commit is not one of
-# these STOPS the build; NOT self-blessed by the spec).
-AUTHORIZED_COMMITS = {
-    'cfbd125a5911cd75284498f06ed36f54a766113f',   # seed-1 y00 (no-scaffold Stage-2)
-    'd19750f5b22f965e4ca14b94fadb62c1bc97a472',   # seed-1 y11 (combined scaffold Gate-3)
-    '6b9aa2b83c3c8e2f31eac8f18b0a7d4ace1bb9be',   # Wave-1 seed-1 y10/y01 + all seed-2
+# EXACT (case,seed,cell) -> training commit (Pi 11:12 item 4). NOT a broad whitelist: one authorized
+# commit cannot be substituted into the wrong cell — each cell must have been trained at exactly this
+# commit (cfbd125a = seed-1 y00 no-scaffold; d19750f = seed-1 y11 combined; 6b9aa2b = Wave-1 y10/y01
+# + all seed-2).
+_C_Y00 = 'cfbd125a5911cd75284498f06ed36f54a766113f'
+_C_Y11 = 'd19750f5b22f965e4ca14b94fadb62c1bc97a472'
+_C_WV1 = '6b9aa2b83c3c8e2f31eac8f18b0a7d4ace1bb9be'
+TRAINING_COMMIT = {
+    ('B', 20260905, 'y00'): _C_Y00, ('B', 20260905, 'y10'): _C_WV1,
+    ('B', 20260905, 'y01'): _C_WV1, ('B', 20260905, 'y11'): _C_Y11,
+    ('A', 20260905, 'y00'): _C_Y00, ('A', 20260905, 'y10'): _C_WV1,
+    ('A', 20260905, 'y01'): _C_WV1, ('A', 20260905, 'y11'): _C_Y11,
+    ('B', 20260908, 'y00'): _C_WV1, ('B', 20260908, 'y10'): _C_WV1,
+    ('B', 20260908, 'y01'): _C_WV1, ('B', 20260908, 'y11'): _C_WV1,
 }
+# the reviewed eval code (build-gate commit): re-scored cells must carry EXACTLY these helper hashes
+# in their eval_provenance.json (hash-linked, Pi 11:12 item 4).
+EXPECTED_EVAL_SHA = '73fb0af9b335ef24024013d7f5ee640dfb5a7a58c37ff13c99490257c604d479'
+EXPECTED_SG_SHA = '9e06725bc38e619a29012f0456ce7e1feb9499e3fa128e6b12c39cf911121fdf'
 # cell -> authorized tag (derived from the authorization scheme, not read from the manifest).
 TAGS = {
     ('B', 20260905, 'y00'): 'case_b_authorized', ('B', 20260905, 'y11'): 'case_b_scaffold_authorized',
@@ -59,6 +71,41 @@ LAYOUT = {
 }
 
 
+def _sha256(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 20), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _validate_rescore_provenance(case, seed, cell, rdir, rstem):
+    """Rescored cells (y00 both cases + seed-2 y10/y11) must carry a hash-linked eval_provenance.json
+    written by rescore_support.write_provenance: the reviewed evaluator + scaffold-helper hashes, and
+    report/sample hashes that match what is on disk (Pi 11:12 item 4)."""
+    prov_p = rdir / 'eval_provenance.json'
+    if not prov_p.exists():
+        raise ValueError(f'{case}/{seed}/{cell}: missing eval_provenance.json in {rdir}')
+    prov = json.loads(prov_p.read_text())
+    e = []
+    if prov.get('evaluator_sha256') != EXPECTED_EVAL_SHA:
+        e.append('evaluator_sha256 != reviewed eval code')
+    if prov.get('scaffold_gaming_sha256') != EXPECTED_SG_SHA:
+        e.append('scaffold_gaming_sha256 != reviewed helper')
+    psha = prov.get('sha256') or {}
+    checks = {'heldout_eval': rdir / (rstem + '.json'),
+              'final_sample': rdir / (rstem + '.final_sample.smi'),
+              'base_sample': rdir / (rstem + '.base_sample.smi'),
+              'comparator_sample': rdir / (rstem + '.comparator_sample.smi')}
+    for k, f in checks.items():
+        if not f.exists() or psha.get(k) != _sha256(f):
+            e.append(f'{k} hash in provenance != on-disk')
+    if e:
+        raise ValueError(f'{case}/{seed}/{cell}: eval_provenance mismatch: ' + '; '.join(e))
+    return prov.get('eval_commit')
+
+
 def _cell_spec(case, seed, cell):
     sub, model, rescore = LAYOUT[(case, seed, cell)]
     tdir = CKPTS / sub
@@ -67,8 +114,11 @@ def _cell_spec(case, seed, cell):
     rstem = model + '.heldout_eval'
     complete = json.loads((tdir / (model + '.COMPLETE.json')).read_text())
     commit = complete.get('run_identity', {}).get('git_commit')
-    if commit not in AUTHORIZED_COMMITS:
-        raise ValueError(f'{case}/{seed}/{cell}: training commit {commit} NOT in the authorized whitelist')
+    expected = TRAINING_COMMIT[(case, seed, cell)]
+    if commit != expected:
+        raise ValueError(f'{case}/{seed}/{cell}: training commit {commit} != exact expected {expected}')
+    if rescore is not None:                                  # y00 + seed-2 y10/y11: validate hash-link
+        _validate_rescore_provenance(case, seed, cell, rdir, rstem)
     return {
         'model': str(mpath), 'vocab': str(mpath) + '.vocab.json',
         'complete': str(tdir / (model + '.COMPLETE.json')),

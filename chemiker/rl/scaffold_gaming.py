@@ -13,6 +13,7 @@ by the anti-gaming unit tests and by the smoke checker.
 
 from __future__ import annotations
 
+import hashlib as _hashlib
 import re
 from typing import List, Optional
 
@@ -32,6 +33,7 @@ TINY_HEAVY = 10            # a molecule with < TINY_HEAVY heavy atoms is "tiny/t
 TINY_DOMINATION = 0.5      # gaming if > this fraction of the high-score population is tiny
 MIN_UNIQUE = 0.20          # uniqueness floor
 MIN_MURCKO_DIV = 0.20      # distinct-Murcko / valid floor
+_SKIP_AUDIT_CAP = 200      # cap the enumerated offending list; stage counts stay exact
 _DUMMY_RE = re.compile(r'\[\d*\*\]')
 
 _ORACLE = RDKitOracle()
@@ -76,33 +78,56 @@ def analyze(scaffold_set, smiles_list, high_score=HIGH_SCORE, tiny_heavy=TINY_HE
             top_k: int = 10) -> dict:
     """Scaffold-score distribution + gaming verdict over `smiles_list`."""
     rows = []                                   # (canon, score, sa, mw, heavy)
-    for s in smiles_list:
+    # Pi 11:12 item 1: audit every skipped molecule with a per-stage reason + a deterministic
+    # offending identifier (index + short sha1); never silently erase a scoring failure.
+    skip_counts, skip_items = {}, []
+
+    def _skip(stage, index, smi, reason):
+        skip_counts[stage] = skip_counts.get(stage, 0) + 1
+        if len(skip_items) < _SKIP_AUDIT_CAP:
+            skip_items.append({'index': index, 'stage': stage,
+                               'ident_sha1_12': _hashlib.sha1((smi or '').encode('utf-8', 'replace')).hexdigest()[:12],
+                               'reason': reason})
+
+    for i, s in enumerate(smiles_list):
         # defensive: an RDKit invariant (e.g. bad bond stereo, Canon.cpp) on a single generated
         # molecule must skip it, never abort the whole scoring pass.
         try:
             m = Chem.MolFromSmiles(s) if s else None
-            if m is None:
-                continue
+        except Exception as ex:
+            _skip('parse', i, s, f'{type(ex).__name__}: {str(ex)[:120]}')
+            continue
+        if m is None:
+            _skip('parse', i, s, 'unparseable/empty')
+            continue
+        try:
             score = float(scaffold_set.match(m))
             sa = _ORACLE.compute('sa', s, mol=m)
             rows.append((Chem.MolToSmiles(m), score, (sa if sa is not None else float('nan')),
                          Descriptors.MolWt(m), m.GetNumHeavyAtoms()))
-        except Exception:
+        except Exception as ex:
+            _skip('score_sa', i, s, f'{type(ex).__name__}: {str(ex)[:120]}')
             continue
     n = len(rows)
+    skip_audit = {'n_skipped': sum(skip_counts.values()), 'stage_counts': dict(skip_counts),
+                  'offending': skip_items, 'truncated': sum(skip_counts.values()) > len(skip_items)}
     if n == 0:
-        return {'n_valid': 0, 'gaming_fail': False, 'gaming_reasons': ['no valid molecules']}
+        return {'n_valid': 0, 'gaming_fail': False, 'gaming_reasons': ['no valid molecules'],
+                'skip_audit': skip_audit}
     scores = [r[1] for r in rows]
     canon = [r[0] for r in rows]
     murcko = set()
-    for c in canon:
+    for i, c in enumerate(canon):
         try:
             mm = Chem.MolFromSmiles(c)
             s = MurckoScaffold.MurckoScaffoldSmiles(mol=mm) if mm else ''
-        except Exception:
+        except Exception as ex:
+            _skip('murcko', i, c, f'{type(ex).__name__}: {str(ex)[:120]}')
             s = ''
         if s:
             murcko.add(s)
+    skip_audit = {'n_skipped': sum(skip_counts.values()), 'stage_counts': dict(skip_counts),
+                  'offending': skip_items, 'truncated': sum(skip_counts.values()) > len(skip_items)}
     uniqueness = len(set(canon)) / n
     murcko_div = len(murcko) / n
     high = [r for r in rows if r[1] >= high_score]
@@ -138,4 +163,5 @@ def analyze(scaffold_set, smiles_list, high_score=HIGH_SCORE, tiny_heavy=TINY_HE
         'gaming_reasons': reasons,
         'top_structures': [{'smiles': r[0], 'score': r[1], 'sa': r[2], 'mw': r[3], 'heavy': r[4]}
                            for r in top],
+        'skip_audit': skip_audit,
     }

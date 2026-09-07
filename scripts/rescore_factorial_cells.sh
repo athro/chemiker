@@ -59,8 +59,8 @@ B_Y00_SHA=7abf30be30fa604ea8219b986a97f3af3b9a75ee9032d3c595a55952d82049b3
 A_Y00_SHA=50378a6bd189abd203c84bf2caa1114fb18276acd6a0a99dec13bbc08ca2fc9b
 B_S2_Y10_SHA=9e66b861ebd7e5c5920c2a74f092142d9f1746cf89f79fbf103dce5008a48b29
 B_S2_Y11_SHA=4bf3415a84d7586b1fb7d6dc451f3db6f535c7987827d2e46884bcec8e4dcce1
-EVAL_SHA=1613dc109a0b1eef22a686500ed8c95d267200504e15fb4fdb2e920fae358b5e
-SCAFFOLD_GAMING_SHA=a742fdaf01082f63e2c6f43c8fed8ac694ca7671930bd8a825d8efaf1fcb9ec7
+EVAL_SHA=73fb0af9b335ef24024013d7f5ee640dfb5a7a58c37ff13c99490257c604d479
+SCAFFOLD_GAMING_SHA=9e06725bc38e619a29012f0456ce7e1feb9499e3fa128e6b12c39cf911121fdf
 
 cd "$REPO"
 
@@ -97,12 +97,15 @@ _check_sha "$B_S2_Y11" "$B_S2_Y11_SHA" model:case_b_seed2_y11
 
 mkdir -p "$OUTROOT"
 
+# Pi 11:12 item 3 — preflight: ALL four output dirs ABSENT + every source model's vocab / COMPLETE
+# (status+hash) / PUBLISHED (status+launch-manifest hash) verified BEFORE spending any N=2000 run.
+"$PY" scripts/rescore_support.py preflight --ckpts "$CKPTS" --outroot "$OUTROOT"
+
 # run ONE read-only eval into a FRESH cell dir (never overwrites an existing report). Serialized.
 _rescore () {  # <cell> <final_model> <heldout> <ref> <panel> <comparator> [extra eval args...]
   local cell=$1 model=$2 heldout=$3 ref=$4 panel=$5 comparator=$6; shift 6
   local dir=$OUTROOT/$cell
   local out=$dir/$(basename "$model").heldout_eval.json
-  [ -e "$out" ] && { echo "REFUSE: $out exists (fresh mode)." >&2; exit 1; }
   mkdir -p "$dir"
   echo "== rescore $cell (eval_commit=$EVAL_COMMIT, GPU $GPU) -> $out" >&2
   local rc=0
@@ -113,10 +116,18 @@ _rescore () {  # <cell> <final_model> <heldout> <ref> <panel> <comparator> [extr
     --comparator "$comparator" --comparator-vocab "$comparator".vocab.json \
     --out "$out" --samples-dir "$dir" "$@" || rc=$?
   if [ "$rc" -ne 0 ]; then
-    echo "FATAL: rescore $cell failed rc=$rc (see $out.INCOMPLETE.json)" >&2
+    # item 2 — shell-level fallback: main()'s Python handler cannot run on timeout(124)/SIGKILL(137).
+    # If no evaluator marker exists, write a fail-closed INCOMPLETE + quarantine the partial cell dir;
+    # preserve the original exit status.
+    "$PY" scripts/rescore_support.py quarantine --dir "$dir" --out "$out" --rc "$rc" \
+      --reason "eval rc=$rc (timeout=124/SIGKILL=137 leave no evaluator marker)" \
+      --quarantine-root "$OUTROOT/quarantine" || true
+    echo "FATAL: rescore $cell failed rc=$rc (INCOMPLETE marker + quarantine written)" >&2
     exit "$rc"
   fi
-  printf '{"eval_commit":"%s","training_commit_unchanged":true}\n' "$EVAL_COMMIT" >| "$dir/eval_provenance.json"
+  # item 4 — hash-link the artifacts (evaluator/helper hashes + report/sample hashes + eval commit).
+  "$PY" scripts/rescore_support.py provenance --dir "$dir" --out "$out" \
+    --eval-commit "$EVAL_COMMIT" --eval-sha "$EVAL_SHA" --sg-sha "$SCAFFOLD_GAMING_SHA"
   echo "== rescore $cell OK" >&2
 }
 

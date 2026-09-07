@@ -385,7 +385,11 @@ def test_spec_builder_maps_cover_all_12_cells():
                 for seed in seeds for cell in ('y00', 'y10', 'y01', 'y11')}
     assert set(bfs.LAYOUT) == expected, 'LAYOUT must cover exactly the 12 cells'
     assert set(bfs.TAGS) == expected, 'TAGS must cover exactly the 12 cells'
-    assert len(bfs.AUTHORIZED_COMMITS) == 3 and all(len(c) == 40 for c in bfs.AUTHORIZED_COMMITS)
+    # exact per-cell training-commit map (Pi 11:12 item 4) — no broad whitelist.
+    assert set(bfs.TRAINING_COMMIT) == expected, 'TRAINING_COMMIT must be per-cell, all 12'
+    assert all(len(v) == 40 for v in bfs.TRAINING_COMMIT.values())
+    assert bfs.TRAINING_COMMIT[('B', 20260905, 'y00')] != bfs.TRAINING_COMMIT[('B', 20260905, 'y11')]
+    assert len(bfs.EXPECTED_EVAL_SHA) == 64 and len(bfs.EXPECTED_SG_SHA) == 64
     # y00/y11 map to a rescore report dir or a training dir; y10/y01 seed-1 live with the model.
     assert bfs.LAYOUT[('B', 20260905, 'y00')][2] == 'case_b_y00'
     assert bfs.LAYOUT[('B', 20260908, 'y10')][2] == 'case_b_seed2_y10'

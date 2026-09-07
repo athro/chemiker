@@ -38,6 +38,32 @@ def test_safe_canon_handles_unparseable_and_empty():
     assert cbe._safe_canon('c1ccccc1') == 'c1ccccc1'
 
 
+# ---- (1) skips are AUDITED with per-stage reason counts + deterministic identifiers (Pi 11:12) --
+def test_score_skip_audit_records_stage_index_and_ident():
+    m = cbe._score(['CCO', 'not_a_mol', 'c1ccccc1'], heldout_fps=[], heldout_keys=set())
+    a = m['skip_audit']
+    assert a['n_skipped'] == 1 and a['stage_counts'].get('parse') == 1
+    off = a['offending'][0]
+    assert off['index'] == 1 and off['stage'] == 'parse'
+    assert off['ident_sha1_12'] == cbe._ident('not_a_mol') and off['reason']
+
+
+def test_analyze_skip_audit_records_stage_and_ident():
+    from chemiker.rag.scaffolds import BricsScaffoldSet
+    bss = BricsScaffoldSet.from_scaffolds(['[16*]c1ccccc1'], mode='overlap', min_frag_atoms=4)
+    r = sg.analyze(bss, ['CCO', 'not_a_mol', 'c1ccc(O)cc1'])
+    a = r['skip_audit']
+    assert a['n_skipped'] == 1 and a['stage_counts'].get('parse') == 1
+    assert a['offending'][0]['index'] == 1 and a['offending'][0]['ident_sha1_12']
+
+
+def test_fp_ik_records_fingerprint_stage_skip(monkeypatch):
+    audit = cbe._SkipAudit()
+    monkeypatch.setattr(cbe.Chem, 'MolToInchiKey', lambda *a, **k: (_ for _ in ()).throw(RuntimeError('boom')))
+    assert cbe._fp_ik('c1ccccc1', audit=audit, index=5) == (None, None, None)
+    assert audit.counts.get('fingerprint_inchi') == 1 and audit.items[0]['index'] == 5
+
+
 def test_analyze_skips_one_raising_molecule_and_completes(monkeypatch):
     from chemiker.rag.scaffolds import BricsScaffoldSet
     bss = BricsScaffoldSet.from_scaffolds(['[16*]c1ccccc1', '[3*]OC'], mode='overlap', min_frag_atoms=4)

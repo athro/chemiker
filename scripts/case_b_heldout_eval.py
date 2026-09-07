@@ -91,36 +91,76 @@ def _read_smiles(path: Path):
 # RDKit 2026.03.3 raises a catchable RuntimeError ("bad bond stereo" / Canon.cpp:362, and related
 # invariant/parse/sanitize violations) on some MODEL-GENERATED molecules DURING canonicalization or
 # fingerprinting. A single such molecule must NOT abort the whole report — catch it, count it as
-# invalid/skipped, and continue. Deterministic: a skipped molecule is treated exactly like an
-# unparseable one (dropped from valid stats), independent of order.
-def _safe_mol(smiles):
+# invalid/skipped, and continue. Pi 11:12 item 1: every skip is AUDITED (per-stage reason + a
+# deterministic offending identifier), never silently erased. Deterministic + order-independent.
+SKIP_AUDIT_CAP = 200                                         # cap the enumerated list; counts are exact
+
+
+def _ident(smiles):
+    return hashlib.sha1((smiles or '').encode('utf-8', 'replace')).hexdigest()[:12]
+
+
+def _try_mol(smiles):
+    """(mol, reason) — reason is None on success, else a stage-specific string."""
     if not smiles:
-        return None
+        return None, 'empty'
     try:
-        return Chem.MolFromSmiles(smiles)
-    except Exception:                                        # RDKit invariant/parse -> treat as invalid
-        return None
+        m = Chem.MolFromSmiles(smiles)
+        return (m, None) if m is not None else (None, 'unparseable')
+    except Exception as ex:                                  # RDKit parse/sanitize invariant
+        return None, f'parse:{type(ex).__name__}: {str(ex)[:120]}'
+
+
+def _try_canon(mol):
+    try:
+        return Chem.MolToSmiles(mol), None
+    except Exception as ex:                                  # bad bond stereo etc.
+        return None, f'canonicalize:{type(ex).__name__}: {str(ex)[:120]}'
+
+
+def _safe_mol(smiles):
+    return _try_mol(smiles)[0]
 
 
 def _safe_canon(smiles):
     m = _safe_mol(smiles)
-    if m is None:
-        return None
-    try:
-        return Chem.MolToSmiles(m)
-    except Exception:                                        # bad bond stereo etc. -> skip this molecule
-        return None
+    return _try_canon(m)[0] if m is not None else None
 
 
-def _fp_ik(smiles):
-    m = _safe_mol(smiles)
+def _fp_ik(smiles, audit=None, index=None):
+    m, reason = _try_mol(smiles)
     if m is None:
+        if audit is not None:
+            audit.record('parse', index, smiles, reason)
         return None, None, None
     try:
         return (AllChem.GetMorganFingerprintAsBitVect(m, 2, 2048),
                 Chem.MolToInchiKey(m), Chem.MolToSmiles(m))
-    except Exception:                                        # any RDKit invariant on this molecule
+    except Exception as ex:                                  # fingerprint / InChI-key stage
+        if audit is not None:
+            audit.record('fingerprint_inchi', index, smiles, f'{type(ex).__name__}: {str(ex)[:120]}')
         return None, None, None
+
+
+class _SkipAudit:
+    """Auditable per-stage skip log (Pi 11:12 item 1): exact per-stage counts + a capped, deterministic
+    list of offending (index, identifier, reason). Never silently erases a failure."""
+    def __init__(self, cap=SKIP_AUDIT_CAP):
+        self.counts = {}
+        self.items = []
+        self.cap = cap
+        self.n = 0
+
+    def record(self, stage, index, smiles, reason):
+        self.counts[stage] = self.counts.get(stage, 0) + 1
+        self.n += 1
+        if len(self.items) < self.cap:
+            self.items.append({'index': index, 'stage': stage,
+                               'ident_sha1_12': _ident(smiles), 'reason': reason})
+
+    def summary(self):
+        return {'n_skipped': self.n, 'stage_counts': dict(self.counts),
+                'offending': self.items, 'truncated': self.n > len(self.items)}
 
 
 def _isnum(x):
@@ -147,10 +187,12 @@ def _require_comparator(comparator, comparator_vocab):
 
 def _score(gen_smiles, heldout_fps, heldout_keys, train_keys=None):
     """Pure metrics for a generated SMILES list vs a held-out reference (fingerprints + InChIKeys),
-    plus the training-set exact-copy rate. No model / GPU — unit-testable."""
+    plus the training-set exact-copy rate. No model / GPU — unit-testable. Fingerprint/InChI-stage
+    skips are audited (Pi 11:12 item 1) into 'skip_audit'."""
+    audit = _SkipAudit()
     valid_fps, valid_keys, canon = [], [], []
-    for s in gen_smiles:
-        fp, ik, cn = _fp_ik(s)
+    for i, s in enumerate(gen_smiles):
+        fp, ik, cn = _fp_ik(s, audit=audit, index=i)
         if fp is not None:
             valid_fps.append(fp)
             valid_keys.append(ik)
@@ -175,6 +217,7 @@ def _score(gen_smiles, heldout_fps, heldout_keys, train_keys=None):
         'heldout_nn_homing_mean': (sum(nn) / len(nn)) if nn else 0.0,
         'heldout_exact_copy_rate': (exact / n_valid) if n_valid else 0.0,
         'training_exact_copy_rate': (train_exact / n_valid) if (n_valid and train_keys) else 0.0,
+        'skip_audit': audit.summary(),
     }
 
 
@@ -209,17 +252,22 @@ def _generate(model_path, vocab_path, n, seed, samples_out: Path, device):
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
     smiles = _chunked_generate(model, n, max_len)
-    canon, n_bad = [], 0
-    for s in smiles:                                          # defensive: a bad-bond-stereo (or any
-        c = _safe_canon(s)                                   # RDKit invariant) molecule is skipped,
-        if c is None:                                        # NOT allowed to abort the whole report
-            n_bad += 1
+    canon, audit = [], _SkipAudit()                          # per-stage skip audit (parse | canonicalize)
+    for i, s in enumerate(smiles):
+        m, reason = _try_mol(s)
+        if m is None:
+            audit.record('parse', i, s, reason)
             canon.append(s or '')                           # keep the raw token for the persisted sample
+            continue
+        c, reason = _try_canon(m)
+        if c is None:                                        # bad-bond-stereo etc. -> skip, never abort
+            audit.record('canonicalize', i, s, reason)
+            canon.append(s or '')
         else:
             canon.append(c)
     _atomic_write_text(samples_out, '\n'.join(canon) + '\n')
     meta = {'device': str(dev), 'chunk': CHUNK, 'n_requested': n, 'n_generated': len(smiles),
-            'n_uncanonicalizable_skipped': n_bad}
+            'skip_audit': audit.summary()}
     return smiles, _sha256(samples_out), max_len, meta
 
 
@@ -247,7 +295,8 @@ def _scaffold_metrics(smiles, scaffold_set):
             'scaffold_int_diversity': r.get('int_diversity'),
             'murcko_diversity': r.get('murcko_diversity'), 'n_high_score': r.get('n_high_score'),
             'tiny_high_frac': r.get('tiny_high_frac'), 'gaming_fail': r.get('gaming_fail'),
-            'gaming_reasons': r.get('gaming_reasons'), 'top_structures': r.get('top_structures')}
+            'gaming_reasons': r.get('gaming_reasons'), 'top_structures': r.get('top_structures'),
+            'scaffold_skip_audit': r.get('skip_audit')}   # Pi 11:12 item 1: scaffold-stage skips
 
 
 def evaluate_models(final, final_vocab, base, base_vocab, heldout, training_ref,
