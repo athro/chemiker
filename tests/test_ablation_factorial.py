@@ -394,3 +394,57 @@ def test_spec_builder_maps_cover_all_12_cells():
     assert bfs.LAYOUT[('B', 20260905, 'y00')][2] == 'case_b_y00'
     assert bfs.LAYOUT[('B', 20260908, 'y10')][2] == 'case_b_seed2_y10'
     assert bfs.LAYOUT[('B', 20260905, 'y10')][2] is None
+
+
+# ---- Pi 3940: exact eval-commit identity for rescored cells ------------------------------------
+def _valid_rescore_dir(tmp, eval_commit):
+    from scripts.rescore_support import write_provenance
+    from scripts import build_factorial_spec as bfs
+    rdir = tmp / 'case_b_y00'; rdir.mkdir()
+    stem = 'm.pt.heldout_eval'
+    out = rdir / f'{stem}.json'; out.write_text('{"final":{}}')
+    for role in ('final', 'base', 'comparator'):
+        (rdir / f'{stem}.{role}_sample.smi').write_text(role)
+    write_provenance(rdir, out, eval_commit, bfs.EXPECTED_EVAL_SHA, bfs.EXPECTED_SG_SHA)
+    return rdir, stem
+
+
+def test_rescore_provenance_accepts_matching_eval_commit(tmp_path):
+    from scripts import build_factorial_spec as bfs
+    rdir, stem = _valid_rescore_dir(tmp_path, 'COMMIT123')
+    assert bfs._validate_rescore_provenance('B', 20260905, 'y00', rdir, stem, 'COMMIT123') == 'COMMIT123'
+
+
+def test_rescore_provenance_rejects_missing_eval_commit(tmp_path):
+    import json as _json
+    from scripts import build_factorial_spec as bfs
+    rdir, stem = _valid_rescore_dir(tmp_path, 'COMMIT123')
+    p = rdir / 'eval_provenance.json'
+    d = _json.loads(p.read_text()); d['eval_commit'] = ''; p.write_text(_json.dumps(d))
+    with pytest.raises(ValueError, match='eval_commit missing'):
+        bfs._validate_rescore_provenance('B', 20260905, 'y00', rdir, stem, 'COMMIT123')
+
+
+def test_rescore_provenance_rejects_wrong_eval_commit(tmp_path):
+    from scripts import build_factorial_spec as bfs
+    rdir, stem = _valid_rescore_dir(tmp_path, 'WRONGCOMMIT')
+    with pytest.raises(ValueError, match='eval_commit'):
+        bfs._validate_rescore_provenance('B', 20260905, 'y00', rdir, stem, 'COMMIT123')
+
+
+def test_resolve_trusted_commit_requires_head_on_tag():
+    from scripts import build_factorial_spec as bfs
+    # matching HEAD == peeled tag commit -> returns it
+    assert bfs._resolve_trusted_eval_commit(run=lambda a: 'abc123') == 'abc123'
+
+    def _mismatch(args):                                      # tag peels to one commit, HEAD is elsewhere
+        return 'TAGCOMMIT' if args[-1].endswith('^{commit}') else 'HEADCOMMIT'
+    with pytest.raises(ValueError, match='HEAD'):
+        bfs._resolve_trusted_eval_commit(run=_mismatch)
+
+    def _missing(args):                                       # tag not resolvable
+        if args[-1].endswith('^{commit}'):
+            raise RuntimeError('unknown revision')
+        return 'x'
+    with pytest.raises(ValueError, match='not resolvable'):
+        bfs._resolve_trusted_eval_commit(run=_missing)

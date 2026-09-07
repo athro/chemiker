@@ -22,9 +22,30 @@ except ImportError:
     from scripts import ablation_factorial_report as afr
 
 CKPTS = Path('/home/karwath/dev_new/chemiker/checkpoints')
+REPO_ROOT = CKPTS.parent
 RESCORE = CKPTS / 'factorial_rescore'
+RESCORE_TAG = 'factorial_rescore_authorized'         # the annotated authorization tag for the re-score
 UV_PANEL = '/data/chemiker/data/RAG/uv/uv_brics_scaffolds.smi'
 A_PANEL = '/data/chemiker/data/RAG/apistox/contact_strict_brics_scaffolds.smi'
+
+
+def _git(args):
+    import subprocess
+    return subprocess.check_output(['git'] + args, cwd=str(REPO_ROOT), text=True).strip()
+
+
+def _resolve_trusted_eval_commit(tag=RESCORE_TAG, run=_git):
+    """Pi 3940: derive the trusted eval commit from the ANNOTATED authorization tag and require the
+    working tree to be exactly on it — an exact Git object identity, not byte-hash equality. Raises
+    ValueError if the tag is unresolvable or HEAD != its peeled commit."""
+    try:
+        tag_commit = run(['rev-parse', f'{tag}^{{commit}}'])
+    except Exception as ex:
+        raise ValueError(f'authorization tag {tag!r} not resolvable: {ex}')
+    head = run(['rev-parse', 'HEAD'])
+    if not tag_commit or head != tag_commit:
+        raise ValueError(f'HEAD {head!r} != {tag!r} peeled commit {tag_commit!r} — refuse to build spec')
+    return tag_commit
 
 # EXACT (case,seed,cell) -> training commit (Pi 11:12 item 4). NOT a broad whitelist: one authorized
 # commit cannot be substituted into the wrong cell — each cell must have been trained at exactly this
@@ -80,10 +101,11 @@ def _sha256(path):
     return h.hexdigest()
 
 
-def _validate_rescore_provenance(case, seed, cell, rdir, rstem):
+def _validate_rescore_provenance(case, seed, cell, rdir, rstem, trusted_eval_commit):
     """Rescored cells (y00 both cases + seed-2 y10/y11) must carry a hash-linked eval_provenance.json
-    written by rescore_support.write_provenance: the reviewed evaluator + scaffold-helper hashes, and
-    report/sample hashes that match what is on disk (Pi 11:12 item 4)."""
+    written by rescore_support.write_provenance: the reviewed evaluator + scaffold-helper hashes,
+    report/sample hashes that match what is on disk (Pi 11:12 item 4), AND a nonempty eval_commit that
+    equals the trusted, tag-derived authorization commit (Pi 3940 — exact Git identity, not byte hash)."""
     prov_p = rdir / 'eval_provenance.json'
     if not prov_p.exists():
         raise ValueError(f'{case}/{seed}/{cell}: missing eval_provenance.json in {rdir}')
@@ -93,6 +115,11 @@ def _validate_rescore_provenance(case, seed, cell, rdir, rstem):
         e.append('evaluator_sha256 != reviewed eval code')
     if prov.get('scaffold_gaming_sha256') != EXPECTED_SG_SHA:
         e.append('scaffold_gaming_sha256 != reviewed helper')
+    ec = prov.get('eval_commit')
+    if not ec:
+        e.append('eval_commit missing/empty (byte-hash match is NOT an authorization identity)')
+    elif ec != trusted_eval_commit:
+        e.append(f'eval_commit {ec} != trusted authorized commit {trusted_eval_commit}')
     psha = prov.get('sha256') or {}
     checks = {'heldout_eval': rdir / (rstem + '.json'),
               'final_sample': rdir / (rstem + '.final_sample.smi'),
@@ -103,10 +130,10 @@ def _validate_rescore_provenance(case, seed, cell, rdir, rstem):
             e.append(f'{k} hash in provenance != on-disk')
     if e:
         raise ValueError(f'{case}/{seed}/{cell}: eval_provenance mismatch: ' + '; '.join(e))
-    return prov.get('eval_commit')
+    return ec
 
 
-def _cell_spec(case, seed, cell):
+def _cell_spec(case, seed, cell, trusted_eval_commit):
     sub, model, rescore = LAYOUT[(case, seed, cell)]
     tdir = CKPTS / sub
     mpath = tdir / model
@@ -117,8 +144,8 @@ def _cell_spec(case, seed, cell):
     expected = TRAINING_COMMIT[(case, seed, cell)]
     if commit != expected:
         raise ValueError(f'{case}/{seed}/{cell}: training commit {commit} != exact expected {expected}')
-    if rescore is not None:                                  # y00 + seed-2 y10/y11: validate hash-link
-        _validate_rescore_provenance(case, seed, cell, rdir, rstem)
+    if rescore is not None:                                  # y00 + seed-2 y10/y11: validate hash-link + identity
+        _validate_rescore_provenance(case, seed, cell, rdir, rstem, trusted_eval_commit)
     return {
         'model': str(mpath), 'vocab': str(mpath) + '.vocab.json',
         'complete': str(tdir / (model + '.COMPLETE.json')),
@@ -133,8 +160,9 @@ def _cell_spec(case, seed, cell):
     }
 
 
-def build_case(case, seeds):
-    seeds_spec = {seed: {c: _cell_spec(case, seed, c) for c in afr.CELLS} for seed in seeds}
+def build_case(case, seeds, trusted_eval_commit):
+    seeds_spec = {seed: {c: _cell_spec(case, seed, c, trusted_eval_commit) for c in afr.CELLS}
+                  for seed in seeds}
     reports = [afr.build_seed_report(case, seed, cells) for seed, cells in seeds_spec.items()]
     out = {'case': case, 'per_seed': reports}
     if len(reports) > 1:
@@ -146,14 +174,17 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out', required=True)
     args = p.parse_args()
+    # Pi 3940 — trusted eval identity from the annotated tag; HEAD must be exactly on it.
+    trusted = _resolve_trusted_eval_commit()
     report = {
         'report_kind': 'scaffold×SA 2×2 factorial over 12 crosslinked cells (seed-conditional; REPORTING ONLY)',
         'scope': 'seed-conditional factorial contrasts; NOT general causal attribution. 2nd Case-B seed = '
                  'sensitivity / sign-consistency, NOT robustness. Case A exploratory / no safety/efficacy claim.',
+        'trusted_eval_commit': trusted, 'authorization_tag': RESCORE_TAG,
         'protocol': {'base_sha256': afr.BASE_SHA_EXPECTED, 'n': afr.N_EXPECTED, 'opt': afr.OPT_EXPECTED,
                      'gen_seed': afr.GEN_SEED_EXPECTED, 'bootstrap_seed': afr.BOOTSTRAP_SEED, 'n_boot': afr.N_BOOT},
-        'case_B': build_case('B', [20260905, 20260908]),
-        'case_A': build_case('A', [20260905]),
+        'case_B': build_case('B', [20260905, 20260908], trusted),
+        'case_A': build_case('A', [20260905], trusted),
     }
     Path(args.out).write_text(json.dumps(report, indent=2))
     print('WROTE', args.out, '— all 12 cells crosslinked; contrasts emitted per seed.')
