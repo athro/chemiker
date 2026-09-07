@@ -1,0 +1,191 @@
+{
+  "manifest": "ablation_smoke_evidence",
+  "note": "Pi 3556 item 5 \u2014 read-only provenance of the four ALREADY-GREEN ablation config smokes (built @ 56bd6eb; smokes NOT rerun). Full 64-char SHA256 per file + terminal checks. saonly cells carry no scaffold-gaming report (S-off, 8 active); scaffoldonly cells do (9 active).",
+  "smokes_green_at_commit": "56bd6eb",
+  "cells": {
+    "case_a_bee_saonly": {
+      "dir": "/data/chemiker/data/case_a_saonly/smoke_099FOxV8",
+      "smoke_status": "PASS",
+      "smoke_label": "case_a_bee_saonly_all_soft",
+      "sha256": {
+        "smoke.log": "b33b13a4ee128713d054a35b72cf43fea193e1f240a2fe0f9967544b385a1758",
+        "smoke_manifest.json": "4d3d3505e8ca3ab34b8756110c1bbfecc64d581b3be9ffafde90af465d46b17b"
+      },
+      "all_checks_ok": true,
+      "n_checks": 20,
+      "terminal": {
+        "validity_ge_min": "validity=1.0 (min 0.9)",
+        "unique_frac_present_and_ge": "unique_frac=1.0 (min 0.2)",
+        "int_diversity_present": "int_diversity=0.906370989425424",
+        "mean_reward_finite": "mean_reward=0.4618168362944065",
+        "reward_built_active_count": "8 active objectives (want 8)",
+        "report_only_not_active": "n_active_objectives=8 (want 8)",
+        "endpoint_skin_coverage": "coverage=1.0 (min 0.95)",
+        "endpoint_carcinogenicity_coverage": "coverage=1.0 (min 0.95)",
+        "run_complete": "COMPLETE"
+      },
+      "checks_ok": {
+        "abstain_off_everywhere": true,
+        "base_loaded": true,
+        "ckpt_or_model_written": true,
+        "endpoint_carcinogenicity_coverage": true,
+        "endpoint_carcinogenicity_observable": true,
+        "endpoint_skin_coverage": true,
+        "endpoint_skin_observable": true,
+        "int_diversity_present": true,
+        "mean_reward_finite": true,
+        "no_hard_constraints": true,
+        "no_nan_in_eval": true,
+        "rag_term_fired": true,
+        "report_only_emitted": true,
+        "report_only_matches": true,
+        "report_only_not_active": true,
+        "reward_built_active_count": true,
+        "run_complete": true,
+        "unique_frac_present_and_ge": true,
+        "validity_ge_min": true,
+        "vocab_loaded": true
+      }
+    },
+    "case_b_uv_saonly": {
+      "dir": "/data/chemiker/data/case_b_saonly/smoke_R9REh1Do",
+      "smoke_status": "PASS",
+      "smoke_label": "case_b_uv_all_soft",
+      "sha256": {
+        "smoke.log": "8664275e66fcdace1fdc7d8f8e6ca6f8a497f7cc04104c385e8f3d2469bb61f5",
+        "smoke_manifest.json": "d97a8b097dc149d47ad990aeabb2f2b0e888f1cae67bdcee02f859ad7c836915"
+      },
+      "all_checks_ok": true,
+      "n_checks": 20,
+      "terminal": {
+        "validity_ge_min": "validity=0.98 (min 0.9)",
+        "unique_frac_present_and_ge": "unique_frac=1.0 (min 0.2)",
+        "int_diversity_present": "int_diversity=0.8999640415500173",
+        "mean_reward_finite": "mean_reward=0.4694244711285343",
+        "reward_built_active_count": "8 active objectives (want 8)",
+        "report_only_not_active": "n_active_objectives=8 (want 8)",
+        "endpoint_skin_coverage": "coverage=1.0 (min 0.95)",
+        "endpoint_carcinogenicity_coverage": "coverage=1.0 (min 0.95)",
+        "run_complete": "COMPLETE"
+      },
+      "checks_ok": {
+        "abstain_off_everywhere": true,
+        "base_loaded": true,
+        "ckpt_or_model_written": true,
+        "endpoint_carcinogenicity_coverage": true,
+        "endpoint_carcinogenicity_observable": true,
+        "endpoint_skin_coverage": true,
+        "endpoint_skin_observable": true,
+        "int_diversity_present": true,
+        "mean_reward_finite": true,
+        "no_hard_constraints": true,
+        "no_nan_in_eval": true,
+        "rag_term_fired": true,
+        "report_only_emitted": true,
+        "report_only_matches": true,
+        "report_only_not_active": true,
+        "reward_built_active_count": true,
+        "run_complete": true,
+        "unique_frac_present_and_ge": true,
+        "validity_ge_min": true,
+        "vocab_loaded": true
+      }
+    },
+    "case_a_bee_scaffoldonly": {
+      "dir": "/data/chemiker/data/case_a_scaffoldonly/smoke_zgR2Q8VP",
+      "smoke_status": "PASS",
+      "smoke_label": "case_a_bee_scaffoldonly_all_soft",
+      "sha256": {
+        "smoke.log": "acca1d472cb60175dfd9e5b76bfe2c251a073480e6b233109fef903c01059acf",
+        "smoke_manifest.json": "747115bb75ee22eb1649216ace3d36b4dadc44f4e78785c65ca46d276c64a994",
+        "smoke_manifest.json.scaffold_gaming.json": "895d00061144b5b8fd620669fa47ed528d23b57d904b5516354b9524924bc9b4"
+      },
+      "all_checks_ok": true,
+      "n_checks": 22,
+      "terminal": {
+        "validity_ge_min": "validity=1.0 (min 0.9)",
+        "unique_frac_present_and_ge": "unique_frac=1.0 (min 0.2)",
+        "int_diversity_present": "int_diversity=0.9029249074284973",
+        "mean_reward_finite": "mean_reward=0.40322814128517975",
+        "reward_built_active_count": "9 active objectives (want 9)",
+        "report_only_not_active": "n_active_objectives=9 (want 9)",
+        "endpoint_skin_coverage": "coverage=1.0 (min 0.95)",
+        "endpoint_carcinogenicity_coverage": "coverage=1.0 (min 0.95)",
+        "run_complete": "COMPLETE",
+        "scaffold_gaming_gate_ok": "reasons=[] last_step=5"
+      },
+      "checks_ok": {
+        "abstain_off_everywhere": true,
+        "base_loaded": true,
+        "bee_scaffold_before_after_finite": true,
+        "ckpt_or_model_written": true,
+        "endpoint_carcinogenicity_coverage": true,
+        "endpoint_carcinogenicity_observable": true,
+        "endpoint_skin_coverage": true,
+        "endpoint_skin_observable": true,
+        "int_diversity_present": true,
+        "mean_reward_finite": true,
+        "no_hard_constraints": true,
+        "no_nan_in_eval": true,
+        "rag_term_fired": true,
+        "report_only_emitted": true,
+        "report_only_matches": true,
+        "report_only_not_active": true,
+        "reward_built_active_count": true,
+        "run_complete": true,
+        "scaffold_gaming_gate_ok": true,
+        "unique_frac_present_and_ge": true,
+        "validity_ge_min": true,
+        "vocab_loaded": true
+      }
+    },
+    "case_b_uv_scaffoldonly": {
+      "dir": "/data/chemiker/data/case_b_scaffoldonly/smoke_UbdocRiH",
+      "smoke_status": "PASS",
+      "smoke_label": "case_b_uv_scaffoldonly_all_soft",
+      "sha256": {
+        "smoke.log": "9c9d4c921018497ed2e23ed559dfd0ba83ee77ee916e7952a230607baf69c375",
+        "smoke_manifest.json": "94b6b4e05f57c84fe2791d97fab0536925b0277d837a72b8fe373b49e48f3c2e",
+        "smoke_manifest.json.scaffold_gaming.json": "c8f85a97b270b2844e407c11843a6d89e03ed2af83ef08893ebd205b61298aa8"
+      },
+      "all_checks_ok": true,
+      "n_checks": 22,
+      "terminal": {
+        "validity_ge_min": "validity=0.98 (min 0.9)",
+        "unique_frac_present_and_ge": "unique_frac=1.0 (min 0.2)",
+        "int_diversity_present": "int_diversity=0.9015189086935768",
+        "mean_reward_finite": "mean_reward=0.41537425604912664",
+        "reward_built_active_count": "9 active objectives (want 9)",
+        "report_only_not_active": "n_active_objectives=9 (want 9)",
+        "endpoint_skin_coverage": "coverage=1.0 (min 0.95)",
+        "endpoint_carcinogenicity_coverage": "coverage=1.0 (min 0.95)",
+        "run_complete": "COMPLETE",
+        "scaffold_gaming_gate_ok": "reasons=[] last_step=5"
+      },
+      "checks_ok": {
+        "abstain_off_everywhere": true,
+        "base_loaded": true,
+        "ckpt_or_model_written": true,
+        "endpoint_carcinogenicity_coverage": true,
+        "endpoint_carcinogenicity_observable": true,
+        "endpoint_skin_coverage": true,
+        "endpoint_skin_observable": true,
+        "int_diversity_present": true,
+        "mean_reward_finite": true,
+        "no_hard_constraints": true,
+        "no_nan_in_eval": true,
+        "rag_term_fired": true,
+        "report_only_emitted": true,
+        "report_only_matches": true,
+        "report_only_not_active": true,
+        "reward_built_active_count": true,
+        "run_complete": true,
+        "scaffold_gaming_gate_ok": true,
+        "unique_frac_present_and_ge": true,
+        "uv_scaffold_before_after_finite": true,
+        "validity_ge_min": true,
+        "vocab_loaded": true
+      }
+    }
+  }
+}

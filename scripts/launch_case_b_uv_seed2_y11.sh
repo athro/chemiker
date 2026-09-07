@@ -153,7 +153,7 @@ ATTEMPT=$(mktemp -d "$ATTEMPTS/attempt_XXXXXXXX")
 # the PUBLISHED record. Schedule stated: Case B GPU 0 (Case A GPU 2), parallel.
 cat > "$ATTEMPT"/launch_manifest.json <<JSON
 {"case":"B","mode":"fresh","ablation_cell":"y11","ablation_seed_label":"s2","commit":"$COMMIT","authorized_tag":"$TAG","tag_commit":"$TAG_COMMIT",
- "gpu":$GPU,"gpu_schedule":"B=0,A=2 parallel","attempt_dir":"$ATTEMPT",
+ "gpu":$GPU,"attempt_dir":"$ATTEMPT",
  "seed":$SEED,"steps":$STEPS,"eval_n":$EVAL_N,"batch":$BATCH,"sigma":$SIGMA,"lr":$LR,
  "checkpoint_every":$CKPT_EVERY,"max_wall":$MAX_WALL,"contain_timeout":$CONTAIN_TIMEOUT,
  "stop_criteria":{"min_validity":$MIN_VALIDITY,"min_unique":$MIN_UNIQUE,"min_coverage":$MIN_COVERAGE},

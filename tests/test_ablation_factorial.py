@@ -16,8 +16,8 @@ import json
 
 from scripts.ablation_factorial_report import (
     simple_effects, bootstrap_diff, bootstrap_interaction, crosslink_cell,
-    BASE_SHA_EXPECTED, OPT_EXPECTED, N_EXPECTED, GEN_SEED_EXPECTED, CHUNK_EXPECTED,
-    GEN_PROTOCOL_EXPECTED, PINS, REQUIRED_METRIC_KEYS, _obj_sha,
+    BASE_SHA_EXPECTED, VOCAB_SHA_EXPECTED, OPT_EXPECTED, N_EXPECTED, GEN_SEED_EXPECTED,
+    CHUNK_EXPECTED, GEN_PROTOCOL_EXPECTED, PINS, REQUIRED_METRIC_KEYS, _obj_sha,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -143,37 +143,43 @@ def _sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
-def make_cell(tmp, case='B', cell='y10'):
+def make_cell(tmp, case='B', cell='y10', seed=SEED_TRAIN):
     """Write a valid, internally cross-linked cell; return (spec, paths) for later mutation."""
-    p = {n: tmp / n for n in ('model.pt', 'final.smi', 'base.smi', 'comp.smi',
+    p = {n: tmp / n for n in ('model.pt', 'vocab.json', 'final.smi', 'base.smi', 'comp.smi',
                               'complete.json', 'published.json', 'manifest.json', 'heldout.json')}
     p['model.pt'].write_bytes(b'MODEL-' + cell.encode())
+    p['vocab.json'].write_bytes(b'VOCAB-' + cell.encode())
     p['final.smi'].write_text('CCO\nc1ccccc1\n')
     p['base.smi'].write_text('CCN\nCCC\n')
     p['comp.smi'].write_text('CCCO\nCCOC\n')
-    hm, hf, hb, hc = (_sha(p['model.pt']), _sha(p['final.smi']), _sha(p['base.smi']), _sha(p['comp.smi']))
+    hm, hv = _sha(p['model.pt']), _sha(p['vocab.json'])
+    hf, hb, hc = _sha(p['final.smi']), _sha(p['base.smi']), _sha(p['comp.smi'])
     pins = PINS[case]
     p['complete.json'].write_text(json.dumps({
-        'status': 'COMPLETE', 'sha256': {'model_pt': hm},
-        'run_identity': {'seed': SEED_TRAIN, 'base_sha256': BASE_SHA_EXPECTED,
+        'status': 'COMPLETE', 'sha256': {'model_pt': hm, 'vocab_json': hv},
+        'run_identity': {'seed': seed, 'base_sha256': BASE_SHA_EXPECTED,
                          'objectives_sha256': _obj_sha(case, cell), 'git_commit': COMMIT,
                          'opt': dict(OPT_EXPECTED)}}))
-    p['published.json'].write_text(json.dumps({'status': 'PUBLISHED', 'launch_manifest_sha256': 'x'}))
     p['manifest.json'].write_text(json.dumps({
         'commit': COMMIT, 'tag_commit': COMMIT, 'authorized_tag': TAG, 'ablation_cell': cell}))
+    # PUBLISHED records the TRUE on-disk launch-manifest hash (Pi 3556 #1) — written after the manifest.
+    p['published.json'].write_text(json.dumps(
+        {'status': 'PUBLISHED', 'launch_manifest_sha256': _sha(p['manifest.json'])}))
     p['heldout.json'].write_text(json.dumps({
         'frozen_protocol': {'n': N_EXPECTED, 'seed': GEN_SEED_EXPECTED, 'chunk': CHUNK_EXPECTED,
                             'generation': dict(GEN_PROTOCOL_EXPECTED)},
-        'sha256': {'final_model': hm, 'final_sample': hf, 'base_sample': hb,
+        'sha256': {'final_model': hm, 'final_vocab': hv, 'base_model': BASE_SHA_EXPECTED,
+                   'base_vocab': VOCAB_SHA_EXPECTED, 'final_sample': hf, 'base_sample': hb,
                    'scaffolds': pins['panel_sha'], 'training_reference': pins['ref_sha']},
         'final': _metric_block(), 'base': _metric_block(),
         'comparator_no_scaffold': {'model_sha256': pins['comp_model_sha'],
                                    'vocab_sha256': pins['comp_vocab_sha'], 'sample_sha256': hc,
                                    'metrics': _metric_block()}}))
-    spec = {'case': case, 'cell': cell, 'seed': SEED_TRAIN,
+    spec = {'case': case, 'cell': cell, 'seed': seed,
             'expected_commit': COMMIT, 'expected_tag': TAG,
-            'model': str(p['model.pt']), 'final_sample': str(p['final.smi']),
-            'base_sample': str(p['base.smi']), 'comparator_sample': str(p['comp.smi']),
+            'model': str(p['model.pt']), 'vocab': str(p['vocab.json']),
+            'final_sample': str(p['final.smi']), 'base_sample': str(p['base.smi']),
+            'comparator_sample': str(p['comp.smi']),
             'complete': str(p['complete.json']), 'published': str(p['published.json']),
             'launch_manifest': str(p['manifest.json']), 'heldout': str(p['heldout.json'])}
     return spec, p
@@ -183,6 +189,13 @@ def _edit(path, fn):
     d = json.loads(Path(path).read_text())
     fn(d)
     Path(path).write_text(json.dumps(d))
+
+
+def _edit_manifest(p, fn):
+    """Edit the launch manifest AND refresh PUBLISHED.launch_manifest_sha256 so only the INTENDED
+    identity link trips (not the item-1 manifest-hash link)."""
+    _edit(p['manifest.json'], fn)
+    _edit(p['published.json'], lambda d: d.update(launch_manifest_sha256=_sha(p['manifest.json'])))
 
 
 def test_crosslink_happy_path(tmp_path):
@@ -237,11 +250,67 @@ def _m_commit(spec, p):
 
 
 def _m_tag(spec, p):
-    _edit(p['manifest.json'], lambda d: d.update(authorized_tag='wrong_tag'))
+    _edit_manifest(p, lambda d: d.update(authorized_tag='wrong_tag'))
 
 
 def _m_manifest_cell(spec, p):
-    _edit(p['manifest.json'], lambda d: d.update(ablation_cell='y00'))
+    _edit_manifest(p, lambda d: d.update(ablation_cell='y00'))
+
+
+def _m_manifest_commit(spec, p):          # manifest.commit disagrees with COMPLETE.git_commit
+    _edit_manifest(p, lambda d: d.update(commit='e' * 40))
+
+
+def _m_manifest_tag_commit(spec, p):      # manifest.tag_commit disagrees (tested SEPARATELY, Pi #3)
+    _edit_manifest(p, lambda d: d.update(tag_commit='f' * 40))
+
+
+def _m_ablation_cell_none(spec, p):       # a NEW cell (y10) must carry ablation_cell (None rejected)
+    _edit_manifest(p, lambda d: d.update(ablation_cell=None))
+
+
+def _m_published_manifest_hash(spec, p):  # item 1: PUBLISHED.launch_manifest_sha256 != on-disk manifest
+    _edit(p['published.json'], lambda d: d.update(launch_manifest_sha256='b' * 64))
+
+
+def _m_chunk(spec, p):                     # frozen generation chunk != 32
+    _edit(p['heldout.json'], lambda d: d['frozen_protocol'].update(chunk=64))
+
+
+def _m_tamper_base_sample(spec, p):
+    p['base.smi'].write_text('CCN\nCCN\nDIFFERENT\n')
+
+
+def _m_tamper_comparator_sample(spec, p):
+    p['comp.smi'].write_text('CCCO\nCCCO\nDIFFERENT\n')
+
+
+def _m_ondisk_vocab(spec, p):
+    p['vocab.json'].write_bytes(b'TAMPERED-VOCAB')
+
+
+def _m_evidence_vocab(spec, p):
+    _edit(p['complete.json'], lambda d: d['sha256'].update(vocab_json='b' * 64))
+
+
+def _m_report_base_model(spec, p):
+    _edit(p['heldout.json'], lambda d: d['sha256'].update(base_model='b' * 64))
+
+
+def _m_report_base_vocab(spec, p):
+    _edit(p['heldout.json'], lambda d: d['sha256'].update(base_vocab='b' * 64))
+
+
+def _m_omit_base_sample(spec, p):
+    spec.pop('base_sample')
+
+
+def _m_omit_comparator_sample(spec, p):
+    spec.pop('comparator_sample')
+
+
+def _m_omit_vocab(spec, p):
+    spec.pop('vocab')
 
 
 def _m_training_seed(spec, p):
@@ -277,6 +346,11 @@ MUTATIONS = [
     _m_comparator_vocab, _m_eval_seed, _m_wrong_N, _m_protocol_sampling, _m_panel_sha,
     _m_reference_sha, _m_commit, _m_tag, _m_manifest_cell, _m_training_seed, _m_base_sha,
     _m_opt, _m_cellmap_objsha, _m_status_incomplete, _m_published_status, _m_missing_metric,
+    # Pi 3556 additions
+    _m_manifest_commit, _m_manifest_tag_commit, _m_ablation_cell_none, _m_published_manifest_hash,
+    _m_chunk, _m_tamper_base_sample, _m_tamper_comparator_sample, _m_ondisk_vocab, _m_evidence_vocab,
+    _m_report_base_model, _m_report_base_vocab, _m_omit_base_sample, _m_omit_comparator_sample,
+    _m_omit_vocab,
 ]
 
 
@@ -284,5 +358,20 @@ MUTATIONS = [
 def test_crosslink_rejects_each_broken_link(tmp_path, mutate):
     spec, p = make_cell(tmp_path)
     mutate(spec, p)
+    with pytest.raises(ValueError):
+        crosslink_cell(spec)
+
+
+def test_legacy_seed1_y00_allows_missing_ablation_cell(tmp_path):
+    # seed-1 y00/y11 predate the ablation namespace: missing ablation_cell is the ONLY exception.
+    spec, p = make_cell(tmp_path, cell='y00', seed=SEED_TRAIN)
+    _edit_manifest(p, lambda d: d.pop('ablation_cell'))
+    crosslink_cell(spec)                                        # must NOT raise
+
+
+def test_new_cell_rejects_missing_ablation_cell(tmp_path):
+    # y10 is a NEW cell — a missing/None ablation_cell must be rejected (no legacy exception).
+    spec, p = make_cell(tmp_path, cell='y10', seed=SEED_TRAIN)
+    _edit_manifest(p, lambda d: d.pop('ablation_cell'))
     with pytest.raises(ValueError):
         crosslink_cell(spec)

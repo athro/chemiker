@@ -33,6 +33,7 @@ REPO = Path(__file__).resolve().parent.parent
 
 # ---- FROZEN expected protocol (all ablation cells share it; mismatch = fatal) ----
 BASE_SHA_EXPECTED = 'c961964e490c06b52b431d668921677d3bd88185e4769addbcef36b7d8888902'
+VOCAB_SHA_EXPECTED = '46d7ab6044a5ef2ad5f467fafbac0dbf96ae88577cec2da24829ee54e6858b96'  # pinned Stage-1 vocab
 N_EXPECTED = 2000                       # evaluator FROZEN_N
 OPT_EXPECTED = {'steps': 300, 'batch_size': 32, 'sigma': 80.0, 'learning_rate': 0.0001}
 SEED1, SEED2 = 20260905, 20260908       # matched seed / second-seed (Case B only)
@@ -134,25 +135,44 @@ def crosslink_cell(spec):
         if not blk or miss:
             e.append(f'completeness: {name} block missing {miss or "entirely"}')
 
-    # (1) ON-DISK HASH MATCH + (2) EVIDENCE CROSS-LINK — model .pt and the N=2000 samples.
+    # (1) ON-DISK HASH MATCH + (2) EVIDENCE CROSS-LINK — model .pt and its vocab.
     disk_model = _sha256(spec['model'])
     if disk_model != rsha.get('final_model'):
         e.append(f'ondisk-model: disk {disk_model[:12]} != report.final_model {str(rsha.get("final_model"))[:12]}')
     if disk_model != csha.get('model_pt'):
         e.append(f'evidence-model: disk {disk_model[:12]} != COMPLETE.sha256.model_pt {str(csha.get("model_pt"))[:12]}')
-    disk_fsample = _sha256(spec['final_sample'])
-    if disk_fsample != rsha.get('final_sample'):
-        e.append('ondisk-sample: final-sample disk != report.sha256.final_sample')
-    if spec.get('base_sample') and _sha256(spec['base_sample']) != rsha.get('base_sample'):
-        e.append('ondisk-sample: base-sample disk != report.sha256.base_sample')
-    if spec.get('comparator_sample') and _sha256(spec['comparator_sample']) != comp_block.get('sample_sha256'):
-        e.append('ondisk-sample: comparator-sample disk != report comparator sample_sha256')
+    if not spec.get('vocab'):
+        e.append('ondisk-vocab: FINAL vocab path required but not supplied')
+    else:
+        disk_vocab = _sha256(spec['vocab'])
+        if disk_vocab != rsha.get('final_vocab'):
+            e.append('ondisk-vocab: disk vocab != report.sha256.final_vocab')
+        if disk_vocab != csha.get('vocab_json'):
+            e.append('evidence-vocab: disk vocab != COMPLETE.sha256.vocab_json')
 
-    # (2) COMPARATOR must be the PINNED no-scaffold model+vocab.
+    # ALL THREE samples are REQUIRED (Pi 3556 #2) — each on-disk hash cross-linked to the report.
+    for key, recorded, label in (('final_sample', rsha.get('final_sample'), 'final'),
+                                 ('base_sample', rsha.get('base_sample'), 'base'),
+                                 ('comparator_sample', comp_block.get('sample_sha256'), 'comparator')):
+        path = spec.get(key)
+        if not path:
+            e.append(f'ondisk-sample: {label} sample path REQUIRED but not supplied')
+        elif _sha256(path) != recorded:
+            e.append(f'ondisk-sample: {label}-sample disk != recorded report hash')
+
+    # (2) BASE model+vocab in the report must be the PINNED Stage-1 objects; comparator = PINNED no-scaffold.
+    if rsha.get('base_model') != BASE_SHA_EXPECTED:
+        e.append('evidence: report base_model != pinned Stage-1 base')
+    if rsha.get('base_vocab') != VOCAB_SHA_EXPECTED:
+        e.append('evidence: report base_vocab != pinned Stage-1 vocab')
     if comp_block.get('model_sha256') != pins['comp_model_sha']:
         e.append('comparator: model sha != pinned no-scaffold comparator')
     if comp_block.get('vocab_sha256') != pins['comp_vocab_sha']:
         e.append('comparator: vocab sha != pinned comparator vocab')
+
+    # (1) LAUNCH-MANIFEST cross-link — on-disk manifest hash must equal PUBLISHED.launch_manifest_sha256.
+    if _sha256(spec['launch_manifest']) != published.get('launch_manifest_sha256'):
+        e.append('evidence: on-disk launch_manifest sha != PUBLISHED.launch_manifest_sha256')
 
     # (3) PROTOCOL — eval seed / N / chunk / sampling + reference + panel hashes (all vs PINNED).
     if fp.get('seed') != GEN_SEED_EXPECTED:
@@ -178,18 +198,26 @@ def crosslink_cell(spec):
             e.append(f'protocol: opt.{k} {(ri.get("opt") or {}).get(k)} != {v}')
     if ri.get('objectives_sha256') != _obj_sha(case, cell):
         e.append(f'cellmap: COMPLETE objectives sha != committed {case}/{cell} config')
+    # TRUST ANCHOR (Pi 3556 #3): the commit is trusted only when THREE independent records agree —
+    # COMPLETE.git_commit, manifest.commit, manifest.tag_commit — tested SEPARATELY (not spec-blessed).
+    if ri.get('git_commit') != lm.get('commit'):
+        e.append('identity: launch-manifest commit != COMPLETE.git_commit')
+    if ri.get('git_commit') != lm.get('tag_commit'):
+        e.append('identity: launch-manifest tag_commit != COMPLETE.git_commit')
     exp_commit = spec.get('expected_commit')
-    if exp_commit:
-        if ri.get('git_commit') != exp_commit:
-            e.append('identity: COMPLETE git_commit != expected')
-        if lm.get('commit') != exp_commit:
-            e.append('identity: launch-manifest commit != expected')
-        if lm.get('tag_commit') != exp_commit:
-            e.append('identity: launch-manifest tag_commit != expected')
+    if exp_commit and ri.get('git_commit') != exp_commit:
+        e.append('identity: git_commit != expected anchor')
     if spec.get('expected_tag') and lm.get('authorized_tag') != spec['expected_tag']:
         e.append(f'identity: manifest authorized_tag {lm.get("authorized_tag")!r} != expected')
-    if lm.get('ablation_cell') not in (None, cell):
-        e.append(f'cellmap: manifest ablation_cell {lm.get("ablation_cell")!r} != declared {cell}')
+    # NEW cells MUST carry manifest ablation_cell == cell (reject None). The seed-1 y00/y11 comparators
+    # predate the ablation namespace and are the ONLY legacy exception (their commit/tag/model are pinned).
+    legacy = (seed == SEED1 and cell in ('y00', 'y11'))
+    amc = lm.get('ablation_cell')
+    if legacy:
+        if amc not in (None, cell):
+            e.append(f'cellmap: legacy manifest ablation_cell {amc!r} != {cell}')
+    elif amc != cell:
+        e.append(f'cellmap: manifest ablation_cell {amc!r} != declared {cell} (required for new cells)')
     s_on = cell in ('y10', 'y11')
     if _config_has_scaffold(case, cell) != s_on:
         e.append(f'cellmap: cell {cell} S-on={s_on} but its config scaffold-objective={not s_on}')
