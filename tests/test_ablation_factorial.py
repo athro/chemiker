@@ -375,3 +375,18 @@ def test_new_cell_rejects_missing_ablation_cell(tmp_path):
     _edit_manifest(p, lambda d: d.pop('ablation_cell'))
     with pytest.raises(ValueError):
         crosslink_cell(spec)
+
+
+# ---- Part 3 spec-builder static consistency (12-cell layout / tags / anchor whitelist) ----------
+def test_spec_builder_maps_cover_all_12_cells():
+    from scripts import build_factorial_spec as bfs
+    expected = {(case, seed, cell)
+                for case, seeds in (('B', (20260905, 20260908)), ('A', (20260905,)))
+                for seed in seeds for cell in ('y00', 'y10', 'y01', 'y11')}
+    assert set(bfs.LAYOUT) == expected, 'LAYOUT must cover exactly the 12 cells'
+    assert set(bfs.TAGS) == expected, 'TAGS must cover exactly the 12 cells'
+    assert len(bfs.AUTHORIZED_COMMITS) == 3 and all(len(c) == 40 for c in bfs.AUTHORIZED_COMMITS)
+    # y00/y11 map to a rescore report dir or a training dir; y10/y01 seed-1 live with the model.
+    assert bfs.LAYOUT[('B', 20260905, 'y00')][2] == 'case_b_y00'
+    assert bfs.LAYOUT[('B', 20260908, 'y10')][2] == 'case_b_seed2_y10'
+    assert bfs.LAYOUT[('B', 20260905, 'y10')][2] is None

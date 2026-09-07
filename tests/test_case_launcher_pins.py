@@ -95,6 +95,12 @@ for _lnch, _tmpl, _obj in [
 ]:
     SCRIPTS['scripts/' + _lnch] = {**_tmpl, 'OBJ_SHA': _obj}
 
+# read-only re-score/re-emit launcher (Part 2) — guard its two in-repo code pins stay fresh.
+SCRIPTS['scripts/rescore_factorial_cells.sh'] = {
+    'EVAL_SHA': 'scripts/case_b_heldout_eval.py',
+    'SCAFFOLD_GAMING_SHA': 'chemiker/rl/scaffold_gaming.py',
+}
+
 _DATA_PREFIXES = ('data/',)                      # checked only if present locally
 
 

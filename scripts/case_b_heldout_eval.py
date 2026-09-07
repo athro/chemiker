@@ -28,6 +28,8 @@ import hashlib
 import json
 import os
 import random
+import sys
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -85,11 +87,40 @@ def _read_smiles(path: Path):
     return out
 
 
+# ---- defensive RDKit wrappers (blocker-B root cause) ------------------------------------------
+# RDKit 2026.03.3 raises a catchable RuntimeError ("bad bond stereo" / Canon.cpp:362, and related
+# invariant/parse/sanitize violations) on some MODEL-GENERATED molecules DURING canonicalization or
+# fingerprinting. A single such molecule must NOT abort the whole report — catch it, count it as
+# invalid/skipped, and continue. Deterministic: a skipped molecule is treated exactly like an
+# unparseable one (dropped from valid stats), independent of order.
+def _safe_mol(smiles):
+    if not smiles:
+        return None
+    try:
+        return Chem.MolFromSmiles(smiles)
+    except Exception:                                        # RDKit invariant/parse -> treat as invalid
+        return None
+
+
+def _safe_canon(smiles):
+    m = _safe_mol(smiles)
+    if m is None:
+        return None
+    try:
+        return Chem.MolToSmiles(m)
+    except Exception:                                        # bad bond stereo etc. -> skip this molecule
+        return None
+
+
 def _fp_ik(smiles):
-    m = Chem.MolFromSmiles(smiles) if smiles else None
+    m = _safe_mol(smiles)
     if m is None:
         return None, None, None
-    return AllChem.GetMorganFingerprintAsBitVect(m, 2, 2048), Chem.MolToInchiKey(m), Chem.MolToSmiles(m)
+    try:
+        return (AllChem.GetMorganFingerprintAsBitVect(m, 2, 2048),
+                Chem.MolToInchiKey(m), Chem.MolToSmiles(m))
+    except Exception:                                        # any RDKit invariant on this molecule
+        return None, None, None
 
 
 def _isnum(x):
@@ -129,7 +160,8 @@ def _score(gen_smiles, heldout_fps, heldout_keys, train_keys=None):
     exact = sum(1 for k in valid_keys if k in heldout_keys)
     train_exact = sum(1 for k in valid_keys if train_keys and k in train_keys)
     uniq = list(dict.fromkeys(canon))
-    div_fps = [AllChem.GetMorganFingerprintAsBitVect(Chem.MolFromSmiles(s), 2, 2048) for s in uniq]
+    div_fps = [AllChem.GetMorganFingerprintAsBitVect(_safe_mol(s), 2, 2048)
+               for s in uniq if _safe_mol(s) is not None]
     tot, cnt = 0.0, 0
     for i in range(len(div_fps)):
         for sim in DataStructs.BulkTanimotoSimilarity(div_fps[i], div_fps[i + 1:]):
@@ -177,12 +209,17 @@ def _generate(model_path, vocab_path, n, seed, samples_out: Path, device):
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
     smiles = _chunked_generate(model, n, max_len)
-    canon = []
-    for s in smiles:
-        m = Chem.MolFromSmiles(s) if s else None
-        canon.append(Chem.MolToSmiles(m) if m is not None else (s or ''))
+    canon, n_bad = [], 0
+    for s in smiles:                                          # defensive: a bad-bond-stereo (or any
+        c = _safe_canon(s)                                   # RDKit invariant) molecule is skipped,
+        if c is None:                                        # NOT allowed to abort the whole report
+            n_bad += 1
+            canon.append(s or '')                           # keep the raw token for the persisted sample
+        else:
+            canon.append(c)
     _atomic_write_text(samples_out, '\n'.join(canon) + '\n')
-    meta = {'device': str(dev), 'chunk': CHUNK, 'n_requested': n, 'n_generated': len(smiles)}
+    meta = {'device': str(dev), 'chunk': CHUNK, 'n_requested': n, 'n_generated': len(smiles),
+            'n_uncanonicalizable_skipped': n_bad}
     return smiles, _sha256(samples_out), max_len, meta
 
 
@@ -289,6 +326,31 @@ def evaluate_models(final, final_vocab, base, base_vocab, heldout, training_ref,
     return report
 
 
+def mark_incomplete(out_json: Path, samples_dir: Path, exc: BaseException):
+    """A crashed report is NEVER silently mistaken for a missing/optional one (blocker-B containment
+    gap): write a `<out>.INCOMPLETE.json` marker and quarantine whatever partial artifacts exist."""
+    out_json = Path(out_json)
+    stem = out_json.stem                                     # e.g. rl_uv_scaffold.pt.heldout_eval
+    qdir = Path(samples_dir) / ('quarantine_' + stem)
+    qdir.mkdir(parents=True, exist_ok=True)
+    moved = []
+    partials = list(Path(samples_dir).glob(stem + '.*_sample.smi'))
+    if out_json.exists():
+        partials.append(out_json)
+    for f in partials:
+        try:
+            dest = qdir / f.name
+            os.replace(str(f), str(dest))
+            moved.append(str(dest))
+        except OSError:
+            pass
+    marker = {'status': 'REPORT_INCOMPLETE', 'error_type': type(exc).__name__,
+              'error': str(exc)[:2000], 'traceback': traceback.format_exc()[:4000],
+              'quarantined': moved, 'quarantine_dir': str(qdir)}
+    _atomic_write_text(str(out_json) + '.INCOMPLETE.json', json.dumps(marker, indent=2))
+    return marker
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--final', required=True); p.add_argument('--final-vocab', required=True)
@@ -303,10 +365,16 @@ def main():
     args = p.parse_args()
     contrasts = dict(c.split('=', 1) for c in args.contrast)
     samples_dir = Path(args.samples_dir) if args.samples_dir else Path(args.out).parent
-    rep = evaluate_models(args.final, args.final_vocab, args.base, args.base_vocab,
-                          args.heldout, args.training_ref, contrasts, Path(args.out), samples_dir,
-                          device=args.device, comparator=args.comparator,
-                          comparator_vocab=args.comparator_vocab, scaffolds=args.scaffolds)
+    try:
+        rep = evaluate_models(args.final, args.final_vocab, args.base, args.base_vocab,
+                              args.heldout, args.training_ref, contrasts, Path(args.out), samples_dir,
+                              device=args.device, comparator=args.comparator,
+                              comparator_vocab=args.comparator_vocab, scaffolds=args.scaffolds)
+    except BaseException as exc:                             # report-step crash -> INCOMPLETE + quarantine
+        m = mark_incomplete(Path(args.out), samples_dir, exc)
+        print(json.dumps({'status': 'REPORT_INCOMPLETE', 'error': m['error'],
+                          'quarantine_dir': m['quarantine_dir']}), file=sys.stderr)
+        raise SystemExit(70)
     print(json.dumps({'final': rep['final'], 'base': rep['base'],
                       'delta': rep['delta_final_minus_base']}, indent=2))
 

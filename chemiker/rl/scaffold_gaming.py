@@ -77,13 +77,18 @@ def analyze(scaffold_set, smiles_list, high_score=HIGH_SCORE, tiny_heavy=TINY_HE
     """Scaffold-score distribution + gaming verdict over `smiles_list`."""
     rows = []                                   # (canon, score, sa, mw, heavy)
     for s in smiles_list:
-        m = Chem.MolFromSmiles(s) if s else None
-        if m is None:
+        # defensive: an RDKit invariant (e.g. bad bond stereo, Canon.cpp) on a single generated
+        # molecule must skip it, never abort the whole scoring pass.
+        try:
+            m = Chem.MolFromSmiles(s) if s else None
+            if m is None:
+                continue
+            score = float(scaffold_set.match(m))
+            sa = _ORACLE.compute('sa', s, mol=m)
+            rows.append((Chem.MolToSmiles(m), score, (sa if sa is not None else float('nan')),
+                         Descriptors.MolWt(m), m.GetNumHeavyAtoms()))
+        except Exception:
             continue
-        score = float(scaffold_set.match(m))
-        sa = _ORACLE.compute('sa', s, mol=m)
-        rows.append((Chem.MolToSmiles(m), score, (sa if sa is not None else float('nan')),
-                     Descriptors.MolWt(m), m.GetNumHeavyAtoms()))
     n = len(rows)
     if n == 0:
         return {'n_valid': 0, 'gaming_fail': False, 'gaming_reasons': ['no valid molecules']}
@@ -91,8 +96,11 @@ def analyze(scaffold_set, smiles_list, high_score=HIGH_SCORE, tiny_heavy=TINY_HE
     canon = [r[0] for r in rows]
     murcko = set()
     for c in canon:
-        mm = Chem.MolFromSmiles(c)
-        s = MurckoScaffold.MurckoScaffoldSmiles(mol=mm) if mm else ''
+        try:
+            mm = Chem.MolFromSmiles(c)
+            s = MurckoScaffold.MurckoScaffoldSmiles(mol=mm) if mm else ''
+        except Exception:
+            s = ''
         if s:
             murcko.add(s)
     uniqueness = len(set(canon)) / n
